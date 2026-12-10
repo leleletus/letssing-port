@@ -31,5 +31,5 @@ mkdir -p "$R"/5_Android/sdmc/letssing && printf "platform=android\n" > "$R"/5_An
 cp "$P"/mic/android/out/CantaMic.apk "$R"/6_CantaMic_celular/CantaMic-$(sed -n "s/.*versionName=\"\([^\"]*\)\".*/\1/p" "$P"/mic/android/AndroidManifest.xml).apk
 cp "$P"/room/lsroom_server.py "$P"/room/deploy/lsroom.service "$P"/room/deploy/deploy.sh "$R"/7_Servidor_salas/
 cp "$P"/docs/GUIA_RAPIDA.md "$R"/
-(cd "$R" && sha256sum */* > SHA256SUMS.txt)
+(cd "$R" && find . -type f ! -name SHA256SUMS.txt -printf '%P\n' | sort | xargs -d '\n' sha256sum > SHA256SUMS.txt)
 du -sh "$R"/*
