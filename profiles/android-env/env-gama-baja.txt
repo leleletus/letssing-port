@@ -1,0 +1,23 @@
+# Let's Sing 2026 en peanuts-native, celulares de 6 GB y Snapdragon 6xx/7xx (por ejemplo Galaxy A36). SIN PROBAR en un
+# equipo así: ver docs/06_ANDROID_GAMA_BAJA.md. Driver: Turnip 27.0.0-R2 en Game settings > GPU driver (no aquí); si la
+# GPU no aparece, la variante -Oneui y luego Mr. Purple Turnip.
+# Va en /sdcard/Android/data/<paquete>/files/env-0100EE4020D18000.txt (scripts/android_env.sh lo copia).
+# Modo portátil: 720p en lugar de 1080p.
+DM_OPMODE=0
+# Audio siempre a velocidad real (karaoke).
+PN_AUDIO_FOLLOW=0
+# Pipelines nuevas en segundo plano: sin tirones.
+DM_VK_PSO_ASYNC=2
+# Reloj de GPU según la carga real y tope térmico: menos calor en sesiones largas.
+DM_VK_GPU_FLOOR_AUTO=1
+DM_THERMAL_CAP=1
+# Tope de 30 FPS: quitar el # solo si no sostiene 60 (y comprobar la sincronía de la letra).
+#DM_FPS_LIMIT=30
+# Menos resolución: solo si lo anterior no basta.
+#DM_RES_SCALE=0.75
+# Solo si Android cierra el juego por memoria (guarda texturas en el almacenamiento).
+#DM_MEM_FILEBACK_KINDS=shader,texture
+# Red de casa real: el micrófono del celular del juego (CantaMic, código "Code appli") y las salas para cantar a distancia.
+DM_NET=lan
+# La "SD" del juego: el mod lee aquí letssing/duo.ini (platform=android, para que CantaMic diga "Android de ...").
+DM_SDMC=/storage/emulated/0/Android/data/dev.nxnative.android.lstest/files/sdmc

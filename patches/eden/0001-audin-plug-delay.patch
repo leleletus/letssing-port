@@ -1,0 +1,61 @@
+diff --git a/src/audio_core/audio_in_manager.cpp b/src/audio_core/audio_in_manager.cpp
+index b177d7c..4c9a337 100644
+--- a/src/audio_core/audio_in_manager.cpp
++++ b/src/audio_core/audio_in_manager.cpp
+@@ -13,6 +13,9 @@
+ #include "common/settings.h"
+ #include "audio_core/errors.h"
+ 
++#include <chrono>
++#include <cstdlib>
++
+ namespace AudioCore::AudioIn {
+ 
+ Manager::Manager(Host& system_) : system{system_} {
+@@ -82,6 +85,22 @@ u32 Manager::GetDeviceNames(std::span<Renderer::AudioDevice::AudioDeviceName> na
+     LinkToManager();
+ 
+     auto input_devices{Sink::GetDeviceListForSink(Settings::values.sink_id.GetValue(), true)};
++
++    // A real console only lists a USB microphone once it is plugged in. Some games (FMOD's
++    // RECORDLISTCHANGED, e.g. Let's Sing) create their microphones only when the device count
++    // changes, so a microphone present from boot is never opened. Report none for a few seconds
++    // after the first query, then the host input, as if it had just been plugged in.
++    // EDEN_AUDIN_PLUG_DELAY=<seconds> (default 5, 0 = list it from the start).
++    static const double plug_delay = [] {
++        const char* env = std::getenv("EDEN_AUDIN_PLUG_DELAY");
++        return env ? std::atof(env) : 5.0;
++    }();
++    static const auto first_query = std::chrono::steady_clock::now();
++    const std::chrono::duration<double> since_first = std::chrono::steady_clock::now() - first_query;
++    if (since_first.count() < plug_delay) {
++        return 0;
++    }
++
+     if (!input_devices.empty() && !names.empty()) {
+         names[0] = Renderer::AudioDevice::AudioDeviceName("Uac");
+         return 1;
+diff --git a/src/yuzu_cmd/yuzu.cpp b/src/yuzu_cmd/yuzu.cpp
+index 8067151..ad2c5c8 100644
+--- a/src/yuzu_cmd/yuzu.cpp
++++ b/src/yuzu_cmd/yuzu.cpp
+@@ -235,6 +235,19 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
+     state->system.CoreTiming().SetTimerResolutionNs(Common::Windows::GetCurrentTimerResolution());
+ #endif
+ 
++    // Updates and DLC from folders of NSP/XCI files, as the Qt frontend's external content
++    // directories: EDEN_EXTERNAL_CONTENT=<dir>[:<dir>...]
++    if (const char* ext = std::getenv("EDEN_EXTERNAL_CONTENT"); ext && *ext) {
++        std::string dirs{ext};
++        for (size_t start = 0; start <= dirs.size();) {
++            const size_t end = std::min(dirs.find(':', start), dirs.size());
++            if (end > start) {
++                Settings::values.external_content_dirs.push_back(dirs.substr(start, end - start));
++            }
++            start = end + 1;
++        }
++    }
++
+     state->system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
+     state->system.SetFilesystem(std::make_shared<FileSys::RealVfsFilesystem>());
+     state->system.GetFileSystemController().CreateFactories(*state->system.GetFilesystem());

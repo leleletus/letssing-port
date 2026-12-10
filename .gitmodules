@@ -1,0 +1,4 @@
+[submodule "mods/skip_intro"]
+	path = mods/skip_intro
+	url = https://github.com/leleletus/letssing2026-skip-intro.git
+	branch = v9-salas

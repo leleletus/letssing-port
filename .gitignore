@@ -1,0 +1,32 @@
+# Código y datos del juego: nunca se versionan (uso personal)
+re/pc2019/decomp/
+re/pc2019/textassets/
+re/pc2019/vxla/
+re/sw2026/*.raw
+re/sw2026/*.bin
+re/sw2026/*.elf
+*.log
+__pycache__/
+third_party/
+eden_build.log
+flappy_*.log
+eden-test/
+drivers/
+.venv-peanuts/
+*.log
+mic/android/out/
+mic/android/debug.keystore
+pc-test/
+appimage/work/
+appimage/out/
+mic/android/shots/
+re/usb/uac_usbfs_test
+mic/companion/__pycache__/
+mods_pc/letssing_mod/
+re/sw2026/v131072/
+
+# Configuración local (IPs, rutas, servidor): nunca se versiona
+config.env
+salida/
+juego/
+tools/sdl_list_mics

@@ -1,0 +1,24 @@
+#!/bin/bash
+# Let's Sing PC: Lichii con los parches de letssing-port (micrófonos automáticos, celulares por Wi-Fi, red encendida).
+HERE="$(dirname "$(readlink -f "$0")")"
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/lichii"
+# Micrófonos: cada micro USB o celular (receptor LSMIC) al conectarlo; sin ninguno, el integrado.
+export EDEN_MICS="${EDEN_MICS:-auto}"
+# Let's Sing crea sus micrófonos cuando cambia la lista: se anuncian 30 s después de la primera consulta.
+export EDEN_AUDIN_PLUG_DELAY="${EDEN_AUDIN_PLUG_DELAY:-30}"
+# El mod (hasta 4 micrófonos, saltar intro y final, canción aleatoria, micrófono del celular con CantaMic, salas):
+# se instala la primera vez y se actualiza cuando el de este AppImage es distinto (otro mod puesto a mano se respeta
+# si no tiene nuestro subsdk9).
+MOD="$DATA/load/0100EE4020D18000/letssing_mod"
+NEW="$HERE/usr/share/letssing/letssing_mod"
+if [ -d "$NEW" ]; then
+  if [ ! -e "$MOD" ]; then
+    mkdir -p "$(dirname "$MOD")" && cp -r "$NEW" "$MOD"
+  elif [ -f "$MOD/exefs/subsdk9" ] && ! cmp -s "$NEW/exefs/subsdk9" "$MOD/exefs/subsdk9"; then
+    cp -f "$NEW/exefs/"* "$MOD/exefs/"
+  fi
+fi
+# La app CantaMic muestra esta consola como "PC"
+INI="$DATA/sdmc/letssing/duo.ini"
+[ -e "$INI" ] || { mkdir -p "$(dirname "$INI")" && printf 'platform=pc\nname=%s\n' "${USER:-PC}" > "$INI"; }
+exec "$HERE/usr/bin/lichii" "$@"

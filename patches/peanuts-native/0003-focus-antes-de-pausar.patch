@@ -1,0 +1,14 @@
+diff --git a/dm/host/android/input_android.c b/dm/host/android/input_android.c
+index 3d4f505..b3b810e 100644
+--- a/dm/host/android/input_android.c
++++ b/dm/host/android/input_android.c
+@@ -585,6 +585,9 @@ static void suspend_apply(const char *why) {
+     if (want == g_susp) return;
+     g_susp = want;
+     if (want) {
++        // PEANUTS (Let's Sing): to the background (Home, another app), the game first runs a moment out of focus, as a console
++        // does after HOME: a game or mod that pauses on focus loss (Let's Sing's rooms pause every house) gets to do it
++        if (g_bg && !g_pause) { dm_focus_set(2); usleep(300000); }
+         dm_focus_set(2); dm_focus_set(3); audio_apply(); guest_clock_freeze_for(1, 1); dm_gfx_suspend(1); dm_guest_suspend(1); crash_watch_hold(1);
+         if (peanuts_lifecycle) peanuts_lifecycle(1);   // PEANUTS: the companion runtime learns of the pause after the game is told to stop (its mailbox epoch, its tick)
+         cpu_line(why);

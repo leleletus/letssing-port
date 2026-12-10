@@ -1,0 +1,19 @@
+LET'S SING PC PARA WINDOWS
+==========================
+
+Qué es: el emulador Lichii (GPL-3) con los arreglos para Let's Sing 2026 y el mod ya puesto:
+- micrófonos USB (hasta 4, adaptadores SingStar) y el celular como micrófono (app CantaMic);
+- saltar intro y final, canción aleatoria;
+- salas para cantar con amigos a distancia, con su voz y su puntaje en tu pantalla;
+- el selector de idioma de una partida nueva empieza en el idioma de Windows/consola.
+
+Primera vez:
+1. Descomprime esta carpeta donde quieras (por ejemplo en Documentos). Todo se guarda dentro, en "user".
+2. Abre LetsSing.bat (doble clic).
+3. En Lichii: Herramientas > Instalar claves (tu prod.keys) e Instalar firmware (el de tu consola).
+   Solo se usan tus propios archivos, sacados de tu consola.
+4. Archivo > Agregar carpeta de juegos: la carpeta con tu Let's Sing 2026 (juego, actualización y DLC).
+5. Doble clic en el juego.
+
+Siempre abre el juego con LetsSing.bat (activa los micrófonos automáticos).
+Para actualizar: descomprime la versión nueva encima de esta carpeta; tu partida y tus claves en "user" se conservan.

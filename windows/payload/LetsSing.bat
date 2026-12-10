@@ -1,0 +1,20 @@
+@echo off
+rem Let's Sing PC para Windows: Lichii con los parches de letssing-port (micrófonos automáticos, celulares por
+rem Wi-Fi, red encendida) y el mod (saltar intro y final, canción aleatoria, CantaMic, salas, idioma).
+setlocal
+cd /d "%~dp0"
+rem Microfonos: cada micro USB o celular (receptor LSMIC) al conectarlo; sin ninguno, el integrado.
+set EDEN_MICS=auto
+rem Let's Sing crea sus micrófonos cuando cambia la lista: se anuncian 30 s después de la primera consulta.
+set EDEN_AUDIN_PLUG_DELAY=30
+rem La app CantaMic muestra esta consola como "PC"
+if not exist "user\sdmc\letssing\duo.ini" (
+  mkdir "user\sdmc\letssing" 2>nul
+  > "user\sdmc\letssing\duo.ini" (echo platform=pc& echo name=%USERNAME%)
+)
+if not exist "user\keys\prod.keys" (
+  echo Falta tu archivo prod.keys. Abre Lichii, menu Herramientas ^> Instalar claves, o copia tu prod.keys en:
+  echo   %~dp0user\keys\
+  echo Lee LEEME.txt.
+)
+start "" "%~dp0lichii.exe"

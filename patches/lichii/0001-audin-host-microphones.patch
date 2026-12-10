@@ -1,0 +1,517 @@
+diff --git a/src/audio_core/CMakeLists.txt b/src/audio_core/CMakeLists.txt
+index 73b515b..163fb10 100644
+--- a/src/audio_core/CMakeLists.txt
++++ b/src/audio_core/CMakeLists.txt
+@@ -44,6 +44,8 @@ add_library(audio_core STATIC
+     in/audio_in.h
+     in/audio_in_system.cpp
+     in/audio_in_system.h
++    in/host_mics.cpp
++    in/host_mics.h
+     opus/hardware_opus.cpp
+     opus/hardware_opus.h
+     opus/batch_decoder.cpp
+diff --git a/src/audio_core/audio_core.cpp b/src/audio_core/audio_core.cpp
+index 4ef54c9..76bfcaa 100644
+--- a/src/audio_core/audio_core.cpp
++++ b/src/audio_core/audio_core.cpp
+@@ -4,6 +4,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include "audio_core/audio_core.h"
++#include "audio_core/in/host_mics.h"
+ #include "audio_core/sink/sink_details.h"
+ #include "common/settings.h"
+ #include "core/core.h"
+@@ -27,7 +28,14 @@ void AudioCore::CreateSinks() {
+     const auto& audio_input_device_id{Settings::values.audio_input_device_id};
+ 
+     output_sink = Sink::CreateSinkFromID(sink_id.GetValue(), audio_output_device_id.GetValue());
+-    input_sink = Sink::CreateSinkFromID(sink_id.GetValue(), audio_input_device_id.GetValue());
++    auto input_sink_id = sink_id.GetValue();
++#ifdef HAVE_SDL3
++    if (AudioIn::HostMicsEnabled()) {
++        // EDEN_MICS picks host inputs by name, which the SDL3 backend implements.
++        input_sink_id = Settings::AudioEngine::Sdl3;
++    }
++#endif
++    input_sink = Sink::CreateSinkFromID(input_sink_id, audio_input_device_id.GetValue());
+     input_sink->SetDeviceVolume(Settings::values.microphone_volume.GetValue() / 100.0f);
+ }
+ 
+diff --git a/src/audio_core/audio_in_manager.cpp b/src/audio_core/audio_in_manager.cpp
+index 66d48bc..f5c04d0 100644
+--- a/src/audio_core/audio_in_manager.cpp
++++ b/src/audio_core/audio_in_manager.cpp
+@@ -7,11 +7,15 @@
+ #include "audio_core/audio_in_manager.h"
+ #include "audio_core/audio_manager.h"
+ #include "audio_core/in/audio_in.h"
++#include "audio_core/in/host_mics.h"
+ #include "audio_core/sink/sink_details.h"
+ #include "common/settings.h"
+ #include "core/core.h"
+ #include "core/hle/service/audio/errors.h"
+ 
++#include <chrono>
++#include <cstdlib>
++
+ namespace AudioCore::AudioIn {
+ 
+ Manager::Manager(Core::System& system_) : system{system_} {
+@@ -86,12 +90,87 @@ u32 Manager::GetDeviceNames(std::span<Renderer::AudioDevice::AudioDeviceName> na
+ 
+     LinkToManager();
+ 
++    // A console lists a USB microphone only once it is plugged in, and some games (FMOD's
++    // RECORDLISTCHANGED, e.g. Let's Sing) create their microphones only when the number of
++    // devices changes. List none for EDEN_AUDIN_PLUG_DELAY seconds after the first query
++    // (default 5, 0 = from the start), then the host inputs, as if just plugged in.
++    static const double plug_delay = [] {
++        const char* env = std::getenv("EDEN_AUDIN_PLUG_DELAY");
++        return env ? std::atof(env) : 5.0;
++    }();
++    static const auto first_query = std::chrono::steady_clock::now();
++    const std::chrono::duration<double> since_first = std::chrono::steady_clock::now() - first_query;
++    static u32 last_count = ~0u;
++    const auto report = [&](u32 count) {
++        if (count != last_count) {
++            LOG_INFO(Service_Audio, "ListAudioIns: {} microphone(s) after {:.1f} s", count,
++                     since_first.count());
++            last_count = count;
++        }
++        return count;
++    };
++    if (since_first.count() < plug_delay) {
++        return report(0);
++    }
++
++    if (HostMicsEnabled()) {
++        // The host inputs are scanned twice a second. When they change, the guest sees no
++        // microphone for a moment and then the new list, as a console sees a USB microphone
++        // unplugged and plugged in: a game that only reacts to a new count (built-in -> one
++        // USB microphone is still one) recreates its microphones either way.
++        using Clock = std::chrono::steady_clock;
++        static std::vector<HostMic> current, pending;
++        static Clock::time_point last_scan{}, replug_until{};
++        static bool scanned = false, has_pending = false;
++        const auto now = Clock::now();
++        static u64 queries = 0;
++        static Clock::time_point last_status{};
++        queries++;
++        if (now - last_status > std::chrono::seconds(30)) {
++            LOG_INFO(Service_Audio, "ListAudioIns: {} queries so far, {} host input(s)", queries,
++                     Sink::GetDeviceListForSink(Settings::AudioEngine::Sdl3, true).size());
++            last_status = now;
++        }
++        if (!scanned || now - last_scan > std::chrono::milliseconds(500)) {
++            auto mics = ScanHostMics(Sink::GetDeviceListForSink(Settings::AudioEngine::Sdl3, true));
++            if (!scanned) {
++                current = std::move(mics);
++                SetListedHostMics(current);
++            } else if (mics != (has_pending ? pending : current)) {
++                LOG_INFO(Service_Audio, "Host microphones changed: {} -> {}", current.size(),
++                         mics.size());
++                pending = std::move(mics);
++                has_pending = true;
++                current.clear();
++                replug_until = now + std::chrono::seconds(2);
++            }
++            scanned = true;
++            last_scan = now;
++        }
++        if (has_pending && now >= replug_until) {
++            current = std::move(pending);
++            pending.clear();
++            has_pending = false;
++            SetListedHostMics(current);
++            for (const auto& mic : current) {
++                LOG_INFO(Service_Audio, "{}: host input '{}' #{} channel {}", mic.guest_name,
++                         mic.device.empty() ? "(default)" : mic.device, mic.occurrence,
++                         mic.channel);
++            }
++        }
++        const auto count = std::min(current.size(), names.size());
++        for (size_t i = 0; i < count; i++) {
++            names[i] = Renderer::AudioDevice::AudioDeviceName(current[i].guest_name);
++        }
++        return report(static_cast<u32>(count));
++    }
++
+     auto input_devices{Sink::GetDeviceListForSink(Settings::values.sink_id.GetValue(), true)};
+     if (!input_devices.empty() && !names.empty()) {
+         names[0] = Renderer::AudioDevice::AudioDeviceName("Uac");
+-        return 1;
++        return report(1);
+     }
+-    return 0;
++    return report(0);
+ }
+ 
+ } // namespace AudioCore::AudioIn
+diff --git a/src/audio_core/in/audio_in_system.cpp b/src/audio_core/in/audio_in_system.cpp
+index cdeb80a..6a4c451 100644
+--- a/src/audio_core/in/audio_in_system.cpp
++++ b/src/audio_core/in/audio_in_system.cpp
+@@ -8,6 +8,7 @@
+ #include "audio_core/audio_event.h"
+ #include "audio_core/audio_manager.h"
+ #include "audio_core/in/audio_in_system.h"
++#include "audio_core/in/host_mics.h"
+ #include "common/logging.h"
+ #include "core/core.h"
+ #include "core/core_timing.h"
+@@ -48,7 +49,8 @@ std::string_view System::GetDefaultUacDeviceName() {
+ Result System::IsConfigValid(const std::string_view device_name,
+                              const AudioInParameter& in_params) {
+     if ((device_name.size() > 0) &&
+-        (device_name != GetDefaultDeviceName() && device_name != GetDefaultUacDeviceName())) {
++        (device_name != GetDefaultDeviceName() && device_name != GetDefaultUacDeviceName() &&
++         !FindHostMic(device_name))) {
+         return Service::Audio::ResultNotFound;
+     }
+ 
+@@ -78,7 +80,7 @@ Result System::Initialize(std::string device_name, const AudioInParameter& in_pa
+     sample_format = SampleFormat::PcmInt16;
+     channel_count = in_params.channel_count <= 2 ? 2 : 6;
+     volume = 1.0f;
+-    is_uac = name == "Uac";
++    is_uac = name == "Uac" || FindHostMic(name).has_value();
+     return ResultSuccess;
+ }
+ 
+diff --git a/src/audio_core/in/host_mics.cpp b/src/audio_core/in/host_mics.cpp
+new file mode 100644
+index 0000000..76ad435
+--- /dev/null
++++ b/src/audio_core/in/host_mics.cpp
+@@ -0,0 +1,152 @@
++// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include <algorithm>
++#include <cctype>
++#include <cstdlib>
++#include <mutex>
++
++#include "audio_core/in/host_mics.h"
++
++namespace AudioCore::AudioIn {
++
++namespace {
++
++constexpr size_t MaxHostMics = 4;
++
++struct Spec {
++    std::string device;
++    int occurrence{1};
++    int channel{-1};
++};
++
++const char* MicsEnv() {
++    const char* env = std::getenv("EDEN_MICS");
++    return env != nullptr && *env != '\0' ? env : nullptr;
++}
++
++bool IsAuto() {
++    const char* env = MicsEnv();
++    return env != nullptr && std::string_view{env} == "auto";
++}
++
++/// The entries of a manual EDEN_MICS list.
++const std::vector<Spec>& ManualSpecs() {
++    static const std::vector<Spec> specs = [] {
++        std::vector<Spec> out;
++        std::string_view all{MicsEnv() != nullptr && !IsAuto() ? MicsEnv() : ""};
++        while (!all.empty()) {
++            const auto end = std::min(all.find(';'), all.size());
++            std::string entry{all.substr(0, end)};
++            all.remove_prefix(std::min(end + 1, all.size()));
++            if (entry.empty()) {
++                continue;
++            }
++            Spec spec;
++            if (entry.size() >= 2 && entry[entry.size() - 2] == ':') {
++                const char c = static_cast<char>(std::toupper(entry.back()));
++                spec.channel = c == 'L' ? 0 : c == 'R' ? 1 : -1;
++                entry.resize(entry.size() - 2);
++            }
++            if (const auto at = entry.rfind('@'); at != std::string::npos) {
++                spec.occurrence = std::max(1, std::atoi(entry.c_str() + at + 1));
++                entry.resize(at);
++            }
++            spec.device = std::move(entry);
++            out.push_back(std::move(spec));
++        }
++        return out;
++    }();
++    return specs;
++}
++
++/// How many of `inputs` match `wanted`.
++int CountMatching(const std::vector<std::string>& inputs, std::string_view wanted) {
++    return static_cast<int>(std::ranges::count_if(
++        inputs, [&](const std::string& input) { return HostNameMatches(input, wanted); }));
++}
++
++std::mutex listed_mutex;
++std::vector<HostMic> listed;
++
++} // Anonymous namespace
++
++bool HostMicsEnabled() {
++    return MicsEnv() != nullptr;
++}
++
++std::vector<HostMic> ScanHostMics(const std::vector<std::string>& inputs) {
++    std::vector<Spec> specs;
++    if (IsAuto()) {
++        // Inputs with the same name are told apart by their order (two identical adapters).
++        std::vector<Spec> phones;
++        for (size_t i = 0; i < inputs.size(); i++) {
++            const auto& name = inputs[i];
++            const int occurrence = static_cast<int>(
++                std::count(inputs.begin(), inputs.begin() + static_cast<long>(i), name) + 1);
++            if (HostNameMatches(name, "letssingmic")) {
++                // Phones of the LetsSing Mic app (lsmic_host.py): always one more microphone.
++                phones.push_back({name, occurrence, -1});
++            } else if (HostNameMatches(name, "singstar")) {
++                specs.push_back({name, occurrence, 0});
++                specs.push_back({name, occurrence, 1});
++            } else if (HostNameMatches(name, "usb")) {
++                specs.push_back({name, occurrence, -1});
++            }
++        }
++        // USB microphones replace the built-in one; phones join whichever is there.
++        if (specs.empty() && !inputs.empty()) {
++            specs.push_back({});
++        }
++        specs.insert(specs.end(), phones.begin(), phones.end());
++    } else {
++        for (const auto& spec : ManualSpecs()) {
++            if (spec.device.empty() ? !inputs.empty()
++                                    : CountMatching(inputs, spec.device) >= spec.occurrence) {
++                specs.push_back(spec);
++            }
++        }
++    }
++
++    std::vector<HostMic> mics;
++    for (auto& spec : specs) {
++        if (mics.size() == MaxHostMics) {
++            break;
++        }
++        mics.push_back({
++            .guest_name = mics.empty() ? "Uac" : "Uac" + std::to_string(mics.size() + 1),
++            .device = std::move(spec.device),
++            .occurrence = spec.occurrence,
++            .channel = spec.channel,
++        });
++    }
++    return mics;
++}
++
++void SetListedHostMics(std::vector<HostMic> mics) {
++    std::scoped_lock l{listed_mutex};
++    listed = std::move(mics);
++}
++
++std::optional<HostMic> FindHostMic(std::string_view guest_name) {
++    std::scoped_lock l{listed_mutex};
++    for (const auto& mic : listed) {
++        if (mic.guest_name == guest_name) {
++            return mic;
++        }
++    }
++    return std::nullopt;
++}
++
++bool HostNameMatches(std::string_view host_name, std::string_view wanted) {
++    if (wanted.empty()) {
++        return true;
++    }
++    return std::search(host_name.begin(), host_name.end(), wanted.begin(), wanted.end(),
++                       [](char a, char b) {
++                           return std::tolower(static_cast<unsigned char>(a)) ==
++                                  std::tolower(static_cast<unsigned char>(b));
++                       }) != host_name.end();
++}
++
++} // namespace AudioCore::AudioIn
+diff --git a/src/audio_core/in/host_mics.h b/src/audio_core/in/host_mics.h
+new file mode 100644
+index 0000000..e4e65cf
+--- /dev/null
++++ b/src/audio_core/in/host_mics.h
+@@ -0,0 +1,47 @@
++// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#pragma once
++
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "common/common_types.h"
++
++namespace AudioCore::AudioIn {
++
++/// One guest microphone backed by a host capture device.
++struct HostMic {
++    std::string guest_name; ///< "Uac", "Uac2", ... as listed to the guest
++    std::string device;     ///< substring of the host input's name, empty = the default input
++    int occurrence{1};      ///< which input among those matching `device` (1 = first)
++    int channel{-1};        ///< -1 = both channels, 0 = left only, 1 = right only
++
++    bool operator==(const HostMic&) const = default;
++};
++
++/**
++ * EDEN_MICS turns on host microphones for audin (unset: one "Uac" device, as before).
++ *  - "auto": every USB microphone, and every phone of the LetsSing Mic app ("LetsSingMic" inputs),
++ *    is a guest microphone as it comes and goes; a SingStar adapter is two (its left and right
++ *    inputs). With none, the default input is the only one.
++ *  - a list separated by ';', each "<device>[@<n>][:L|:R]": <device> is part of the host input's
++ *    name (case-insensitive), @<n> the n-th input with that name, :L / :R one channel of it.
++ *    Inputs that are not plugged in are left out.
++ * At most four, the most a game's player selection has.
++ */
++bool HostMicsEnabled();
++
++/// The guest microphones for the host inputs present now (`inputs`, in the host's order).
++std::vector<HostMic> ScanHostMics(const std::vector<std::string>& inputs);
++
++/// The list last given to the guest, which sessions open by guest device name.
++void SetListedHostMics(std::vector<HostMic> mics);
++std::optional<HostMic> FindHostMic(std::string_view guest_name);
++
++/// Case-insensitive substring match used to pick host inputs by name.
++bool HostNameMatches(std::string_view host_name, std::string_view wanted);
++
++} // namespace AudioCore::AudioIn
+diff --git a/src/audio_core/sink/sdl3_sink.cpp b/src/audio_core/sink/sdl3_sink.cpp
+index f8784ad..ed7e5df 100644
+--- a/src/audio_core/sink/sdl3_sink.cpp
++++ b/src/audio_core/sink/sdl3_sink.cpp
+@@ -9,6 +9,7 @@
+ #include <SDL3/SDL.h>
+ 
+ #include "audio_core/common/common.h"
++#include "audio_core/in/host_mics.h"
+ #include "audio_core/sink/sdl3_sink.h"
+ #include "audio_core/sink/sink_stream.h"
+ #include "common/logging.h"
+@@ -63,6 +64,23 @@ SDL_AudioDeviceID FindAudioDeviceByName(const std::string& device_name, bool cap
+     SDL_free(devices);
+     return selected;
+ }
++
++/// The n-th recording device whose name contains `wanted` (EDEN_MICS), or 0 if there is none.
++SDL_AudioDeviceID FindRecordingDevice(const std::string& wanted, int occurrence) {
++    int device_count = 0;
++    SDL_AudioDeviceID* devices = SDL_GetAudioRecordingDevices(&device_count);
++    SDL_AudioDeviceID selected = 0;
++    for (int i = 0; devices != nullptr && i < device_count; ++i) {
++        const char* current_name = SDL_GetAudioDeviceName(devices[i]);
++        if (current_name != nullptr && AudioIn::HostNameMatches(current_name, wanted) &&
++            --occurrence == 0) {
++            selected = devices[i];
++            break;
++        }
++    }
++    SDL_free(devices);
++    return selected;
++}
+ } // Anonymous namespace
+ 
+ /**
+@@ -82,8 +100,10 @@ public:
+      * @param event            - Event used only for audio renderer, signalled on buffer consume.
+      */
+     SDLSinkStream(u32 device_channels_, u32 system_channels_, const std::string& output_device,
+-                  const std::string& input_device, StreamType type_, Core::System& system_)
+-        : SinkStream{system_, type_} {
++                  const std::string& input_device, StreamType type_, Core::System& system_,
++                  SDL_AudioDeviceID forced_device = 0, int capture_channel_ = -1,
++                  bool missing_input = false)
++        : SinkStream{system_, type_}, capture_channel{capture_channel_} {
+         system_channels = system_channels_;
+         device_channels = device_channels_;
+ 
+@@ -100,10 +120,14 @@ public:
+         }
+ 
+         const SDL_AudioDeviceID audio_device =
+-            device_name.empty() ? (capture ? SDL_AUDIO_DEVICE_DEFAULT_RECORDING
+-                                           : SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK)
+-                                : FindAudioDeviceByName(device_name, capture);
++            forced_device != 0 ? forced_device
++            : device_name.empty() ? (capture ? SDL_AUDIO_DEVICE_DEFAULT_RECORDING
++                                             : SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK)
++                                  : FindAudioDeviceByName(device_name, capture);
+ 
++        if (missing_input) {
++            return;
++        }
+         stream = SDL_OpenAudioDeviceStream(audio_device, &spec, &SDLSinkStream::DataCallback,
+                                            this);
+ 
+@@ -213,6 +237,12 @@ private:
+             if (bytes_read <= 0) {
+                 return;
+             }
++            if (impl->capture_channel >= 0 && num_channels == 2) {
++                // One channel of a two-microphone adapter: that singer on both channels.
++                for (std::size_t i = 0; i + 1 < input.size(); i += 2) {
++                    input[i] = input[i + 1 - impl->capture_channel] = input[i + impl->capture_channel];
++                }
++            }
+ 
+             const std::size_t num_frames =
+                 static_cast<std::size_t>(bytes_read) / sizeof(s16) / frame_size;
+@@ -236,6 +266,8 @@ private:
+ 
+     /// SDL stream attached to an opened input/output device
+     SDL_AudioStream* stream{};
++    /// Host channel given to the guest on both channels, -1 for both as they are (EDEN_MICS)
++    int capture_channel{-1};
+ };
+ 
+ /// Configure the selected device name for both playback and capture streams.
+@@ -254,10 +286,32 @@ SDLSink::SDLSink(std::string_view target_device_name) {
+ SDLSink::~SDLSink() = default;
+ 
+ SinkStream* SDLSink::AcquireSinkStream(Core::System& system, u32 system_channels_,
+-                                       const std::string&, StreamType type) {
++                                       const std::string& stream_name, StreamType type) {
+     system_channels = system_channels_;
++    SDL_AudioDeviceID forced_device = 0;
++    int capture_channel = -1;
++    bool missing_input = false;
++    if (type == StreamType::In) {
++        // Stream names are "<guest device>-<session>"; EDEN_MICS maps guest devices to host inputs.
++        const auto guest = std::string_view{stream_name}.substr(0, stream_name.rfind('-'));
++        if (const auto mic = AudioIn::FindHostMic(guest)) {
++            forced_device = mic->device.empty()
++                                ? SDL_AUDIO_DEVICE_DEFAULT_RECORDING
++                                : FindRecordingDevice(mic->device, mic->occurrence);
++            capture_channel = mic->channel;
++            LOG_INFO(Service_Audio, "{}: host input '{}' #{} channel {} -> SDL device {}",
++                     stream_name, mic->device, mic->occurrence, mic->channel, forced_device);
++            if (forced_device == 0) {
++                // Unplugged since it was listed: capture silence, never another input.
++                LOG_ERROR(Service_Audio, "{}: no host input matches '{}' #{}", stream_name,
++                          mic->device, mic->occurrence);
++                missing_input = true;
++            }
++        }
++    }
+     SinkStreamPtr& stream = sink_streams.emplace_back(std::make_unique<SDLSinkStream>(
+-        device_channels, system_channels, output_device, input_device, type, system));
++        device_channels, system_channels, output_device, input_device, type, system,
++        forced_device, capture_channel, missing_input));
+     stream->SetDeviceVolume(device_volume);
+     return stream.get();
+ }

@@ -1,0 +1,925 @@
+diff --git a/dm/host/hle.h b/dm/host/hle.h
+index 19f2314..595d256 100644
+--- a/dm/host/hle.h
++++ b/dm/host/hle.h
+@@ -21,6 +21,7 @@ uint64_t now_ns(void);
+ // A blocking native HLE wait releases the guest core. With the condition mutex
+ // held, enter with 1 before waiting and balance with 0 after reacquiring it.
+ void dm_thread_native_wait(int entering);
++int dm_thread_pause_requested(void);   // PEANUTS: the game asked to pause the calling thread (hle_thread.c)
+ // PEANUTS begin: what a Horizon core keeps to one thread until it blocks, where the SDK takes no lock of its own (hle_fontll.c's font engines; hle_thread.c)
+ extern __thread int dm_core_excl_held;        // the calling thread holds such a resource
+ extern void (*dm_core_excl_release)(void);    // gives back what the calling thread holds: hle_thread.c calls it at the thread's SVCs and when it enters a native HLE wait
+diff --git a/dm/host/hle_fs.c b/dm/host/hle_fs.c
+index 2b54893..dc6247f 100644
+--- a/dm/host/hle_fs.c
++++ b/dm/host/hle_fs.c
+@@ -841,6 +841,17 @@ HLE_FORCE("_ZN2nn2fs21GetUtf16PathLengthMaxEPbPmPKc", "fsp-srv; host mounts have
+ HLE_FORCE("_ZN2nn2fs26GetUtf16EntryNameLengthMaxEPbPmPKc", "fsp-srv; host mounts have no UTF-16 entry name limit", Result, h_fs_GetUtf16EntryNameLengthMax, uint8_t *limited, uint64_t *out, const char *path) {
+     (void)path; *limited = 0; *out = 0x300; return RES_OK;
+ }
++// PEANUTS: the SD card is a host folder (DM_SDMC, default <work>/run/platform/sdmc), as the console's sd: for homebrew and mods. A code mod that reads its settings
++// from the SD (Let's Sing's mod: sd:/letssing/duo.ini) connected to fsp-srv itself through the SDK and the game aborted (2026-12-09)
++static Result mount_sdmc(const char *name) {
++    char b[1024]; const char *d = envdir("DM_SDMC", "run/platform/sdmc", b, sizeof b);
++    char cmd[1100]; snprintf(cmd, sizeof cmd, "%s", d);
++    for (char *p = cmd + 1; *p; p++) if (*p == '/') { *p = 0; mkdir(cmd, 0700); *p = '/'; }
++    mkdir(cmd, 0700);
++    return mount(name, d, 0);
++}
++HLE_FORCE("_ZN2nn2fs19MountSdCardForDebugEPKc", "fsp-srv; the SD card → host directory (DM_SDMC)", Result, h_fs_MountSdDebug, const char *name) { return mount_sdmc(name); }
++HLE_FORCE("_ZN2nn2fs11MountSdCardEPKc", "fsp-srv; the SD card → host directory (DM_SDMC)", Result, h_fs_MountSd, const char *name) { return mount_sdmc(name); }
+ HLE_FORCE("_ZN2nn2fs21MountTemporaryStorageEPKc", "fsp-srv; temporary storage → host directory", Result, h_fs_MountTemp, const char *name) {
+     char b[1024]; return mount(name, envdir("DM_TEMP", "run/platform/temp", b, sizeof b), 0);
+ }
+diff --git a/dm/host/hle_lan.c b/dm/host/hle_lan.c
+new file mode 100644
+index 0000000..a31db81
+--- /dev/null
++++ b/dm/host/hle_lan.c
+@@ -0,0 +1,390 @@
++// PEANUTS: new file (Let's Sing 2026 port, letssing-port). Real local network for a game that plays over the home network: with DM_NET=lan the bsd socket
++// calls go to the host's own sockets instead of failing as "network down" (hle_net.c, the offline default for every other game), and nifm reports the
++// connection the phone has. Let's Sing needs it for its own phone microphones (LiteNetLib over UDP, port 3074: the companion app) and for the mod's rooms (TCP to
++// the room server, UDP 47810 for the app on the same Wi-Fi). Unset, empty, "off" or "0": nothing changes, every call takes hle_net.c's offline answer.
++//
++// Horizon's sockets are FreeBSD's: the numbers and layouts that differ from Linux / Android are converted here, both ways:
++//   sockaddr_in      FreeBSD {u8 len, u8 family, u16 port, u32 addr, 8 zero}; Linux {u16 family, u16 port, u32 addr, 8 zero}
++//   error codes      FreeBSD numbers for nn::socket::GetLastError / nnsocketGetLastErrno (EAGAIN 35, EINPROGRESS 36, ECONNREFUSED 61 ...); the guest C library's
++//                    errno keeps Linux numbers (hle_net.c's eventfds do the same; gRPC and IL2CPP read it so)
++//   message flags    MSG_DONTWAIT 0x80 (Linux 0x40), MSG_WAITALL 0x40 (Linux 0x100); MSG_OOB and MSG_PEEK are the same
++//   socket options   SOL_SOCKET 0xffff (Linux 1) with its own option numbers; IPPROTO_TCP / IPPROTO_IP levels mostly the same
++//   O_NONBLOCK       4 (Linux 0x800); SOCK_NONBLOCK / SOCK_CLOEXEC in the type 0x20000000 / 0x10000000
++//   ioctl            FIONREAD 0x4004667f, FIONBIO 0x8004667e
++//   poll events      POLLWRNORM 4 (Linux 0x100), POLLWRBAND 0x100 (Linux 0x200); the others are the same
++// Descriptors the game sees are LAN_FD_BASE.. (below select's 1024, apart from hle_net.c's eventfds 512.. and the co-op module's 0x100..). A blocking call waits
++// at most 100 ms in host code and then goes back to the game: a blocking receive or accept that is not ready returns EINTR (IL2CPP and the C library retry it;
++// SO_RCVTIMEO is kept with a deadline per socket), a poll returns "nothing yet". The game pauses its threads (IL2CPP's garbage collector, SetThreadActivity)
++// only in game code or SVCs: a thread that stayed in a host wait held the pause, and Let's Sing stopped at its loading screen (2026-12-09).
++#include "hle.h"
++#include <arpa/inet.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <ifaddrs.h>
++#include <net/if.h>
++#include <netdb.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <poll.h>
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <sys/socket.h>
++#include <time.h>
++#include <unistd.h>
++
++enum { LAN_FD_BASE = 640, LAN_FD_MAX = 128 };
++typedef struct { int32_t fd; int16_t events, revents; } lan_pollfd;   // the same layout on both sides
++
++static struct { int used, host, nonblock; int64_t rcv_ms, snd_ms, rcv_until; } g_lan[LAN_FD_MAX];
++static pthread_mutex_t g_lan_mu = PTHREAD_MUTEX_INITIALIZER;
++static int g_lan_state = -1;   // -1 not read yet, 0 off, 1 on
++
++int dm_lan_on(void) {
++    if (g_lan_state < 0) {
++        const char *e = getenv("DM_NET");
++        int on = e && *e && strcmp(e, "off") && strcmp(e, "0");
++        g_lan_state = on;
++        if (on) LOG("net: DM_NET=%s: the game's sockets are the host's (local network, rooms, phone microphones)", e);
++    }
++    return g_lan_state;
++}
++static int lan_slot(int fd) { int i = fd - LAN_FD_BASE; return i >= 0 && i < LAN_FD_MAX && g_lan[i].used ? i : -1; }
++int dm_lan_fd(int fd) { if (g_lan_state != 1) return 0; pthread_mutex_lock(&g_lan_mu); int r = lan_slot(fd) >= 0; pthread_mutex_unlock(&g_lan_mu); return r; }
++static int lan_host(int fd, int *nonblock) {   // the host descriptor of a guest one, -1 when it is not one of ours
++    pthread_mutex_lock(&g_lan_mu); int i = lan_slot(fd), h = i >= 0 ? g_lan[i].host : -1; if (i >= 0 && nonblock) *nonblock = g_lan[i].nonblock; pthread_mutex_unlock(&g_lan_mu);
++    return h;
++}
++
++// ---------- errors ----------
++void dm_sk_seterr(int e);   // hle_net.c: the socket error code (FreeBSD numbers)
++static int bsd_errno(int e) {
++    switch (e) {
++    case EAGAIN: return 35; case EINPROGRESS: return 36; case EALREADY: return 37; case ENOTSOCK: return 38; case EDESTADDRREQ: return 39;
++    case EMSGSIZE: return 40; case EPROTOTYPE: return 41; case ENOPROTOOPT: return 42; case EPROTONOSUPPORT: return 43; case EOPNOTSUPP: return 45;
++    case EAFNOSUPPORT: return 47; case EADDRINUSE: return 48; case EADDRNOTAVAIL: return 49; case ENETDOWN: return 50; case ENETUNREACH: return 51;
++    case ENETRESET: return 52; case ECONNABORTED: return 53; case ECONNRESET: return 54; case ENOBUFS: return 55; case EISCONN: return 56;
++    case ENOTCONN: return 57; case ESHUTDOWN: return 58; case ETIMEDOUT: return 60; case ECONNREFUSED: return 61; case EHOSTDOWN: return 64;
++    case EHOSTUNREACH: return 65; default: return e;   // EPERM 1 .. EPIPE 32 are the same numbers
++    }
++}
++static int lan_err(int e) {   // -1 with e (a host errno) as the socket error and as the guest's errno
++    static int *(*loc)(void);
++    dm_sk_seterr(bsd_errno(e));
++    if (!loc) loc = (int *(*)(void))guest_sym("__errno_location");
++    if (loc) *loc() = e;
++    return -1;
++}
++
++// ---------- conversions ----------
++static int addr_in(const void *a, unsigned n, struct sockaddr_in *out) {   // FreeBSD sockaddr -> Linux; 0, or -1 when it is not an IPv4 one
++    const uint8_t *b = a; memset(out, 0, sizeof *out);
++    if (!a || n < 8 || b[1] != 2) return -1;
++    out->sin_family = AF_INET; memcpy(&out->sin_port, b + 2, 2); memcpy(&out->sin_addr, b + 4, 4);
++    return 0;
++}
++static void addr_out(const struct sockaddr_storage *s, void *a, unsigned *n) {   // Linux sockaddr -> FreeBSD, at most *n bytes; *n = 16
++    if (!a || !n) return;
++    uint8_t b[16] = {16, 2}; const struct sockaddr_in *in = (const struct sockaddr_in *)s;
++    if (s->ss_family == AF_INET) { memcpy(b + 2, &in->sin_port, 2); memcpy(b + 4, &in->sin_addr, 4); }
++    memcpy(a, b, *n < 16 ? *n : 16); *n = 16;
++}
++static int msg_flags(int f) { return (f & 3) | (f & 0x80 ? MSG_DONTWAIT : 0) | (f & 0x40 ? MSG_WAITALL : 0) | MSG_NOSIGNAL; }   // OOB 1, PEEK 2 shared
++static int16_t ev_to_host(int16_t e) { return (int16_t)((e & 0xfb) | (e & 4 ? POLLOUT : 0) | (e & 0x100 ? POLLWRBAND : 0)); }
++static int16_t ev_to_bsd(int16_t e) { return (int16_t)((e & 0xff & ~0x100) | (e & (POLLOUT | POLLWRNORM) ? 4 : 0) | (e & POLLWRBAND ? 0x100 : 0)); }
++// SOL_SOCKET options: FreeBSD -> Linux, 0 when unknown
++static int so_opt(int o) {
++    switch (o) {
++    case 0x4: return SO_REUSEADDR; case 0x8: return SO_KEEPALIVE; case 0x20: return SO_BROADCAST; case 0x80: return SO_LINGER; case 0x200: return SO_REUSEPORT;
++    case 0x1001: return SO_SNDBUF; case 0x1002: return SO_RCVBUF; case 0x1005: return SO_SNDTIMEO; case 0x1006: return SO_RCVTIMEO; case 0x1007: return SO_ERROR;
++    case 0x1008: return SO_TYPE; default: return 0;
++    }
++}
++static int ip_opt(int o) {   // IPPROTO_IP: FreeBSD -> Linux
++    switch (o) { case 3: return IP_TOS; case 4: return IP_TTL; case 9: return IP_MULTICAST_IF; case 10: return IP_MULTICAST_TTL; case 11: return IP_MULTICAST_LOOP;
++    case 12: return IP_ADD_MEMBERSHIP; case 13: return IP_DROP_MEMBERSHIP; default: return 0; }
++}
++
++// ---------- waiting ----------
++void dm_guest_sleep_ns(int64_t ns);
++static int64_t mono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
++// waits until host descriptor h has the events (POLLIN / POLLOUT), at most ms (< 0 or more than 100: 100) as a native wait; 1 ready, 0 not yet
++enum { LAN_SLICE_MS = 100, LAN_STEP_MS = 5 };
++// waits in 5 ms steps; back to the game at once when it asks to pause this thread (the pause signal stops a thread only in game code or an SVC)
++static int lan_wait(int h, short ev, int64_t ms) {
++    int64_t end = mono_ms() + (ms < 0 || ms > LAN_SLICE_MS ? LAN_SLICE_MS : ms);
++    for (;;) {
++        if (dm_thread_pause_requested()) return 0;
++        int64_t left = end - mono_ms();
++        struct pollfd p = {h, ev, 0};
++        dm_thread_native_wait(1);
++        int r = poll(&p, 1, (int)(left <= 0 ? 0 : left > LAN_STEP_MS ? LAN_STEP_MS : left));
++        dm_thread_native_wait(0);
++        if (r != 0) return 1;   // ready, or an error that the call itself reports
++        if (left <= LAN_STEP_MS) return 0;
++    }
++}
++static int lan_eintr(void) { return lan_err(EINTR); }
++static void lan_trace(const char *what, int fd, int64_t ms) {   // the first waits of each kind, for a log that says which call a game thread waits in
++    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 12) LOG("net: %s fd %d (%lld ms), thread %llu", what, fd, (long long)ms, (unsigned long long)dm_thread_id_self());
++}   // back to the game, which calls again (EINTR is 4 on both sides)
++
++// ---------- calls ----------
++int dm_lan_socket(int family, int type, int proto) {
++    if (family != 2) return lan_err(EAFNOSUPPORT);
++    int nb = (type & 0x20000000) != 0, t = type & 0x0fffffff;
++    int h = socket(AF_INET, t | SOCK_CLOEXEC, proto);
++    if (h < 0) return lan_err(errno);
++    pthread_mutex_lock(&g_lan_mu); int i = 0;
++    while (i < LAN_FD_MAX && g_lan[i].used) i++;
++    if (i < LAN_FD_MAX) { g_lan[i].used = 1; g_lan[i].host = h; g_lan[i].nonblock = nb; g_lan[i].rcv_ms = g_lan[i].snd_ms = -1; }
++    pthread_mutex_unlock(&g_lan_mu);
++    if (i == LAN_FD_MAX) { close(h); LOG("[RED] net: more than %d sockets open", LAN_FD_MAX); return lan_err(EMFILE); }
++    fcntl(h, F_SETFL, fcntl(h, F_GETFL) | O_NONBLOCK);   // the host side never blocks: blocking calls wait in lan_wait
++    { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) LOG("net: socket %d (type %d, protocol %d%s)", LAN_FD_BASE + i, t, proto, nb ? ", nonblocking" : ""); }
++    return LAN_FD_BASE + i;
++}
++int dm_lan_close(int fd) {
++    pthread_mutex_lock(&g_lan_mu); int i = lan_slot(fd), h = -1; if (i >= 0) { h = g_lan[i].host; g_lan[i].used = 0; } pthread_mutex_unlock(&g_lan_mu);
++    if (h < 0) return lan_err(EBADF);
++    close(h); return 0;
++}
++int dm_lan_bind(int fd, const void *a, unsigned n) {
++    int h = lan_host(fd, NULL); struct sockaddr_in in;
++    if (h < 0) return lan_err(EBADF);
++    if (addr_in(a, n, &in)) return lan_err(EAFNOSUPPORT);
++    int one = 1; setsockopt(h, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
++    return bind(h, (struct sockaddr *)&in, sizeof in) ? lan_err(errno) : 0;
++}
++int dm_lan_connect(int fd, const void *a, unsigned n) {
++    int nb = 0, h = lan_host(fd, &nb); struct sockaddr_in in;
++    if (h < 0) return lan_err(EBADF);
++    if (addr_in(a, n, &in)) return lan_err(EAFNOSUPPORT);
++    { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8) { char ip[32]; inet_ntop(AF_INET, &in.sin_addr, ip, sizeof ip); LOG("net: connect %d to %s:%d%s", fd, ip, ntohs(in.sin_port), nb ? " (nonblocking)" : ""); } }
++    if (!connect(h, (struct sockaddr *)&in, sizeof in)) return 0;
++    if (errno != EINPROGRESS || nb) return lan_err(errno);
++    for (int i = 0; i < 30 && !lan_wait(h, POLLOUT, LAN_SLICE_MS); i++) {}   // a blocking connect: its outcome (on the home network, milliseconds; at most 3 s)
++    int e = 0; socklen_t el = sizeof e; getsockopt(h, SOL_SOCKET, SO_ERROR, &e, &el);
++    if (!e) { struct pollfd p = {h, POLLOUT, 0}; if (poll(&p, 1, 0) <= 0) return lan_err(ETIMEDOUT); }
++    return e ? lan_err(e) : 0;
++}
++int dm_lan_listen(int fd, int backlog) { int h = lan_host(fd, NULL); if (h < 0) return lan_err(EBADF); return listen(h, backlog) ? lan_err(errno) : 0; }
++int dm_lan_accept(int fd, void *a, unsigned *n) {
++    int nb = 0, h = lan_host(fd, &nb);
++    if (h < 0) return lan_err(EBADF);
++    struct sockaddr_storage s; socklen_t sl;
++    for (;;) {
++        sl = sizeof s; int c = accept(h, (struct sockaddr *)&s, &sl);
++        if (c >= 0) {
++            fcntl(c, F_SETFD, FD_CLOEXEC); fcntl(c, F_SETFL, fcntl(c, F_GETFL) | O_NONBLOCK);
++            pthread_mutex_lock(&g_lan_mu); int i = 0;
++            while (i < LAN_FD_MAX && g_lan[i].used) i++;
++            if (i < LAN_FD_MAX) { g_lan[i].used = 1; g_lan[i].host = c; g_lan[i].nonblock = 0; g_lan[i].rcv_ms = g_lan[i].snd_ms = -1; }
++            pthread_mutex_unlock(&g_lan_mu);
++            if (i == LAN_FD_MAX) { close(c); return lan_err(EMFILE); }
++            addr_out(&s, a, n); return LAN_FD_BASE + i;
++        }
++        if (errno != EAGAIN || nb) return lan_err(errno);
++        if (!lan_wait(h, POLLIN, LAN_SLICE_MS)) return lan_eintr();
++    }
++}
++int dm_lan_shutdown(int fd, int how) { int h = lan_host(fd, NULL); if (h < 0) return lan_err(EBADF); return shutdown(h, how) ? lan_err(errno) : 0; }
++int dm_lan_sockname(int fd, void *a, unsigned *n, int peer) {
++    int h = lan_host(fd, NULL); struct sockaddr_storage s; socklen_t sl = sizeof s;
++    if (h < 0) return lan_err(EBADF);
++    if ((peer ? getpeername : getsockname)(h, (struct sockaddr *)&s, &sl)) return lan_err(errno);
++    addr_out(&s, a, n); return 0;
++}
++long dm_lan_recvfrom(int fd, void *b, unsigned long len, int flags, void *a, unsigned *al) {
++    int nb = 0, h = lan_host(fd, &nb);
++    if (h < 0) return lan_err(EBADF);
++    int hf = msg_flags(flags), dontwait = nb || (flags & 0x80);
++    int i = fd - LAN_FD_BASE;
++    for (;;) {
++        struct sockaddr_storage s; socklen_t sl = sizeof s;
++        ssize_t r = recvfrom(h, b, len, hf | MSG_DONTWAIT, a ? (struct sockaddr *)&s : NULL, a ? &sl : NULL);
++        if (r >= 0) { pthread_mutex_lock(&g_lan_mu); g_lan[i].rcv_until = 0; pthread_mutex_unlock(&g_lan_mu); if (a) addr_out(&s, a, al); return r; }
++        if (errno != EAGAIN || dontwait) return lan_err(errno);
++        // a blocking receive: one slice here, then back to the game (EINTR); SO_RCVTIMEO counts across the calls
++        lan_trace("blocking receive", fd, g_lan[i].rcv_ms);
++        pthread_mutex_lock(&g_lan_mu);
++        int64_t tmo = g_lan[i].rcv_ms, now = mono_ms();
++        if (tmo > 0 && !g_lan[i].rcv_until) g_lan[i].rcv_until = now + tmo;
++        int64_t until = tmo > 0 ? g_lan[i].rcv_until : 0;
++        pthread_mutex_unlock(&g_lan_mu);
++        if (until && now >= until) { pthread_mutex_lock(&g_lan_mu); g_lan[i].rcv_until = 0; pthread_mutex_unlock(&g_lan_mu); return lan_err(EAGAIN); }
++        if (!lan_wait(h, POLLIN, until ? until - now : LAN_SLICE_MS)) {
++            if (until && mono_ms() >= until) { pthread_mutex_lock(&g_lan_mu); g_lan[i].rcv_until = 0; pthread_mutex_unlock(&g_lan_mu); return lan_err(EAGAIN); }
++            return lan_eintr();
++        }
++    }
++}
++long dm_lan_sendto(int fd, const void *b, unsigned long len, int flags, const void *a, unsigned al) {
++    int nb = 0, h = lan_host(fd, &nb);
++    if (h < 0) return lan_err(EBADF);
++    struct sockaddr_in in;
++    if (a && addr_in(a, al, &in)) return lan_err(EAFNOSUPPORT);
++    int hf = msg_flags(flags), dontwait = nb || (flags & 0x80);
++    for (;;) {
++        ssize_t r = sendto(h, b, len, hf | MSG_DONTWAIT, a ? (struct sockaddr *)&in : NULL, a ? sizeof in : 0);
++        if (r >= 0) return r;
++        if (errno != EAGAIN || dontwait) return lan_err(errno);
++        if (!lan_wait(h, POLLOUT, LAN_SLICE_MS)) return lan_eintr();
++    }
++}
++int dm_lan_fcntl(int fd, int cmd, long arg) {
++    pthread_mutex_lock(&g_lan_mu); int i = lan_slot(fd), r = 0;
++    if (i < 0) r = -2;
++    else if (cmd == 3) r = g_lan[i].nonblock ? 4 : 0;                    // F_GETFL: O_NONBLOCK is 4
++    else if (cmd == 4) g_lan[i].nonblock = (arg & 4) != 0;               // F_SETFL
++    else if (cmd != 1 && cmd != 2) r = -3;                               // F_GETFD / F_SETFD: nothing to do
++    pthread_mutex_unlock(&g_lan_mu);
++    return r == -2 ? lan_err(EBADF) : r == -3 ? lan_err(EINVAL) : r;
++}
++int dm_lan_ioctl(int fd, unsigned long req, void *arg) {
++    int h = lan_host(fd, NULL);
++    if (h < 0) return lan_err(EBADF);
++    if ((uint32_t)req == 0x4004667fu) {   // FIONREAD: what a read would get now (for a datagram socket all queued bytes, as FreeBSD counts them)
++        int v = 0; if (ioctl(h, FIONREAD, &v)) return lan_err(errno);
++        if (arg) *(int *)arg = v; return 0;
++    }
++    if ((uint32_t)req == 0x8004667eu) {   // FIONBIO
++        pthread_mutex_lock(&g_lan_mu); g_lan[fd - LAN_FD_BASE].nonblock = arg && *(int *)arg; pthread_mutex_unlock(&g_lan_mu); return 0;
++    }
++    { static _Atomic int once; if (!atomic_exchange(&once, 1)) LOG("net: ioctl %#lx not served", req); }
++    return lan_err(EINVAL);
++}
++int dm_lan_setsockopt(int fd, int level, int opt, const void *v, unsigned n) {
++    int h = lan_host(fd, NULL);
++    if (h < 0) return lan_err(EBADF);
++    int hl = level, ho = opt;
++    if (level == 0xffff) {
++        hl = SOL_SOCKET; ho = so_opt(opt);
++        if (ho == SO_RCVTIMEO || ho == SO_SNDTIMEO) {   // kept here: the host socket is nonblocking and the wait is lan_wait's
++            int64_t ms = v && n >= 16 ? ((const int64_t *)v)[0] * 1000 + ((const int64_t *)v)[1] / 1000 : -1;
++            pthread_mutex_lock(&g_lan_mu); if (ho == SO_RCVTIMEO) g_lan[fd - LAN_FD_BASE].rcv_ms = ms; else g_lan[fd - LAN_FD_BASE].snd_ms = ms; pthread_mutex_unlock(&g_lan_mu);
++            return 0;
++        }
++    } else if (level == 0) ho = ip_opt(opt);
++    if (!ho) { static _Atomic int once; if (!atomic_exchange(&once, 1)) LOG("net: socket option %#x level %#x ignored", opt, level); return 0; }
++    return setsockopt(h, hl, ho, v, n) ? lan_err(errno) : 0;
++}
++int dm_lan_getsockopt(int fd, int level, int opt, void *v, unsigned *n) {
++    int h = lan_host(fd, NULL);
++    if (h < 0) return lan_err(EBADF);
++    int hl = level, ho = opt;
++    if (level == 0xffff) { hl = SOL_SOCKET; ho = so_opt(opt); } else if (level == 0) ho = ip_opt(opt);
++    if (!ho) { if (v && n && *n >= 4) { *(int *)v = 0; *n = 4; } return 0; }
++    socklen_t sl = n ? *n : 0;
++    if (getsockopt(h, hl, ho, v, &sl)) return lan_err(errno);
++    if (ho == SO_ERROR && v) *(int *)v = bsd_errno(*(int *)v);
++    if (n) *n = sl; return 0;
++}
++// Poll over our sockets and others (other(): hle_net.c's eventfds, answered without waiting). Waits in slices, at most 100 ms each (10 ms when others are in the list)
++int dm_lan_poll(void *fds, uint64_t n, int ms, int (*other)(void *one)) {
++    lan_pollfd *p = fds; struct pollfd hp[256]; int map[256], nh = 0, others = 0;
++    if (n > 256) n = 256;
++    for (uint64_t i = 0; i < n; i++) {
++        int h = p[i].fd >= 0 ? lan_host(p[i].fd, NULL) : -1;
++        map[i] = -1;
++        if (h >= 0) { map[i] = nh; hp[nh++] = (struct pollfd){h, ev_to_host(p[i].events), 0}; }
++        else if (p[i].fd >= 0) others = 1;
++    }
++    if (ms != 0) lan_trace(others ? "poll with others" : "poll", n ? p[0].fd : -1, ms);
++    int64_t start = mono_ms(), end = ms < 0 ? -1 : start + ms;
++    for (;;) {
++        if (dm_thread_pause_requested()) { for (uint64_t i = 0; i < n; i++) p[i].revents = 0; return 0; }   // back to the game, where it can be paused
++        int64_t left = end < 0 ? LAN_STEP_MS : end - mono_ms(); if (left < 0) left = 0;
++        int slice = (int)(left > LAN_STEP_MS ? LAN_STEP_MS : left);
++        dm_thread_native_wait(1);
++        int r = nh ? poll(hp, (nfds_t)nh, slice) : (dm_guest_sleep_ns((int64_t)slice * 1000000), 0);
++        dm_thread_native_wait(0);
++        if (r < 0 && errno != EINTR) return lan_err(errno);
++        int ready = 0;
++        for (uint64_t i = 0; i < n; i++) {
++            if (map[i] >= 0) p[i].revents = ev_to_bsd(hp[map[i]].revents);
++            else p[i].revents = (int16_t)(p[i].fd >= 0 && other ? other(&p[i]) : 0);
++            ready += p[i].revents != 0;
++        }
++        if (ready || (end >= 0 && mono_ms() >= end) || mono_ms() - start >= LAN_SLICE_MS) return ready;   // at most 100 ms here: "nothing yet"
++    }
++}
++
++// ---------- addresses of this device ----------
++// The IPv4 of the interface the phone reaches the home network through: the one with the default route's source address (a UDP "connect" sends nothing), else the
++// first up, non-loopback IPv4 (Wi-Fi first). 0 when there is none
++uint32_t dm_lan_ip(void) {
++    uint32_t ip = 0; int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++    if (s >= 0) {
++        struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(9)}; inet_pton(AF_INET, "192.0.2.1", &to.sin_addr);   // TEST-NET: never reached
++        struct sockaddr_in me; socklen_t ml = sizeof me;
++        if (!connect(s, (struct sockaddr *)&to, sizeof to) && !getsockname(s, (struct sockaddr *)&me, &ml) && me.sin_addr.s_addr) ip = me.sin_addr.s_addr;
++        close(s);
++    }
++    if (ip) return ip;
++    struct ifaddrs *list = NULL;
++    if (getifaddrs(&list)) return 0;
++    for (int pass = 0; pass < 2 && !ip; pass++)
++        for (struct ifaddrs *i = list; i && !ip; i = i->ifa_next)
++            if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && (i->ifa_flags & IFF_UP) && !(i->ifa_flags & IFF_LOOPBACK) && (pass || !strncmp(i->ifa_name, "wlan", 4)))
++                ip = ((struct sockaddr_in *)i->ifa_addr)->sin_addr.s_addr;
++    freeifaddrs(list);
++    return ip;
++}
++// getifaddrs in FreeBSD's layout {next, name, u32 flags, addr, netmask, dstaddr, data}: the loopback and this device's IPv4, one block the guest frees with freeifaddrs
++typedef struct bsd_ifaddrs { struct bsd_ifaddrs *next; char *name; uint32_t flags; void *addr, *netmask, *dst, *data; } bsd_ifaddrs;
++typedef struct { bsd_ifaddrs ifa[2]; uint8_t addr[2][16], mask[2][16]; char name[2][8]; } ifa_block;
++int dm_lan_getifaddrs(void **out) {
++    ifa_block *b = calloc(1, sizeof *b);
++    if (!b) return lan_err(ENOMEM);
++    uint32_t ip[2] = {htonl(0x7f000001), dm_lan_ip()}, mask[2] = {htonl(0xff000000), htonl(0xffffff00)};
++    int n = ip[1] ? 2 : 1;
++    for (int k = 0; k < n; k++) {
++        b->addr[k][0] = b->mask[k][0] = 16; b->addr[k][1] = b->mask[k][1] = 2;
++        memcpy(b->addr[k] + 4, &ip[k], 4); memcpy(b->mask[k] + 4, &mask[k], 4);
++        strcpy(b->name[k], k ? "wl0" : "lo0");
++        b->ifa[k] = (bsd_ifaddrs){k + 1 < n ? &b->ifa[k + 1] : NULL, b->name[k], k ? 0x8843u : 0x8049u, b->addr[k], b->mask[k], NULL, NULL};   // UP|BROADCAST|RUNNING|MULTICAST, UP|LOOPBACK|RUNNING|MULTICAST
++    }
++    *out = b->ifa; return 0;
++}
++void dm_lan_freeifaddrs(void *p) { free(p); }   // the block starts with the first entry
++// Names are not looked up: the home network needs addresses only (the room server reaches the console as an IP from the phone app), and a lookup of the game's
++// internet services on its main thread took long enough to freeze Let's Sing at "Recuperando información del servidor" (2026-12-09). A name gets the answer the
++// game gets offline at once; a numeric address is converted.
++// gethostbyname: IPv4, one address, in a per-thread hostent {name, aliases, int type, int length, addr_list} (the same on both sides)
++void *dm_lan_gethostbyname(const char *name) {
++    static __thread struct { char *name; char **aliases; int type, len; char **list; } he;
++    static __thread char *list[2], *aliases[1], hname[256]; static __thread uint32_t addr;
++    struct addrinfo hint = {.ai_family = AF_INET, .ai_flags = AI_NUMERICHOST}, *res = NULL;
++    { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 6) LOG("net: gethostbyname %s%s", name ? name : "(null)", name && inet_addr(name) == INADDR_NONE ? ": a name, not looked up" : ""); }
++    if (!name || getaddrinfo(name, NULL, &hint, &res) || !res) { dm_sk_seterr(50); return NULL; }
++    addr = ((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr; freeaddrinfo(res);
++    snprintf(hname, sizeof hname, "%s", name); list[0] = (char *)&addr; list[1] = NULL; aliases[0] = NULL;
++    he.name = hname; he.aliases = aliases; he.type = 2; he.len = 4; he.list = list;
++    return &he;
++}
++// getaddrinfo in FreeBSD's addrinfo layout {int flags, family, socktype, protocol; u32 addrlen; char *canonname; sockaddr *addr; next}: IPv4 entries
++typedef struct bsd_addrinfo { int flags, family, socktype, protocol; uint32_t addrlen; char *canon; void *addr; struct bsd_addrinfo *next; } bsd_addrinfo;
++int dm_lan_getaddrinfo(const char *node, const char *service, const void *hints, void **out) {
++    struct addrinfo hint = {.ai_family = AF_INET}, *res = NULL;
++    if (hints) { const bsd_addrinfo *h = hints; hint.ai_socktype = h->socktype; hint.ai_protocol = h->protocol; hint.ai_flags = h->flags & AI_PASSIVE; }
++    hint.ai_flags |= AI_NUMERICHOST | AI_NUMERICSERV * (service && *service >= '0' && *service <= '9');
++    { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 6) LOG("net: getaddrinfo %s:%s", node ? node : "(null)", service ? service : ""); }
++    int r = getaddrinfo(node, service, &hint, &res);
++    if (r) return r == EAI_NONAME ? 8 : 4;   // FreeBSD EAI_NONAME 8, EAI_FAIL 4
++    bsd_addrinfo *first = NULL, **tail = &first;
++    for (struct addrinfo *a = res; a; a = a->ai_next) {
++        if (a->ai_family != AF_INET) continue;
++        bsd_addrinfo *e = calloc(1, sizeof *e + 16);
++        if (!e) break;
++        uint8_t *sa = (uint8_t *)(e + 1); sa[0] = 16; sa[1] = 2;
++        memcpy(sa + 2, &((struct sockaddr_in *)a->ai_addr)->sin_port, 2); memcpy(sa + 4, &((struct sockaddr_in *)a->ai_addr)->sin_addr, 4);
++        *e = (bsd_addrinfo){0, 2, a->ai_socktype, a->ai_protocol, 16, NULL, sa, NULL};
++        *tail = e; tail = &e->next;
++    }
++    freeaddrinfo(res);
++    *out = first; return first ? 0 : 8;
++}
++void dm_lan_freeaddrinfo(void *p) { for (bsd_addrinfo *a = p, *n; a; a = n) { n = a->next; free(a); } }
+diff --git a/dm/host/hle_net.c b/dm/host/hle_net.c
+index d5b4571..af086f2 100644
+--- a/dm/host/hle_net.c
++++ b/dm/host/hle_net.c
+@@ -6,6 +6,17 @@
+ #include <errno.h>
+ #include <pthread.h>
+ #include <time.h>
++// PEANUTS begin: DM_NET=lan, the host's own sockets (hle_lan.c); each socket call below asks dm_lan_on() first
++int dm_lan_on(void); int dm_lan_fd(int fd); uint32_t dm_lan_ip(void);
++int dm_lan_socket(int f, int t, int p); int dm_lan_close(int fd); int dm_lan_bind(int fd, const void *a, unsigned n); int dm_lan_connect(int fd, const void *a, unsigned n);
++int dm_lan_listen(int fd, int b); int dm_lan_accept(int fd, void *a, unsigned *n); int dm_lan_shutdown(int fd, int how); int dm_lan_sockname(int fd, void *a, unsigned *n, int peer);
++long dm_lan_recvfrom(int fd, void *b, unsigned long n, int f, void *a, unsigned *al); long dm_lan_sendto(int fd, const void *b, unsigned long n, int f, const void *a, unsigned al);
++int dm_lan_fcntl(int fd, int cmd, long arg); int dm_lan_ioctl(int fd, unsigned long req, void *arg); int dm_lan_setsockopt(int fd, int l, int o, const void *v, unsigned n);
++int dm_lan_getsockopt(int fd, int l, int o, void *v, unsigned *n); int dm_lan_poll(void *fds, uint64_t n, int ms, int (*other)(void *one));
++int dm_lan_getifaddrs(void **out); void dm_lan_freeifaddrs(void *p); void *dm_lan_gethostbyname(const char *name);
++int dm_lan_getaddrinfo(const char *node, const char *service, const void *hints, void **out); void dm_lan_freeaddrinfo(void *p);
++#define LAN (dm_lan_on())
++// PEANUTS end
+ 
+ HLE_FORCE("_ZN2nn6socket10InitializeERKNS0_6ConfigE", "connects to the bsd socket service; offline, creates no session (cut)", Result, h_socket_Initialize, const void *cfg) { (void)cfg; return RES_OK; }
+ // SDK 21 (Star Fox) inlines nn::socket::Initialize(const Config &) into the game, and the service connection is this call
+@@ -21,17 +32,17 @@ HLE_FORCE("_ZN2nn4nifm10InitializeEv", "connects to the nifm network management
+ // queries, 2,000 IPCs on the Switch but 0.1 ms here, so it cancelled and submitted again forever (1.17 billion queries a minute, a host core). Its stamp, now_ns() | 1, also read
+ // as settled at once whenever the next query came within the same 42 ns clock tick (30% of Hades' submissions)
+ static _Atomic int g_nifm_hold;   // queries the pending request still answers "on hold" (0 = none, or settled)
+-HLE_FORCE("_ZN2nn4nifm20SubmitNetworkRequestEv", "offline: the request is on hold for the first query, then settles as unavailable", void, h_nifm_Submit, void) { atomic_store(&g_nifm_hold, 1); }
++HLE_FORCE("_ZN2nn4nifm20SubmitNetworkRequestEv", "offline: the request is on hold for the first query, then settles as unavailable (DM_NET=lan: as available)", void, h_nifm_Submit, void) { atomic_store(&g_nifm_hold, 1); }
+ HLE_FORCE("_ZN2nn4nifm20CancelNetworkRequestEv", "offline: drops the pending request", void, h_nifm_Cancel, void) { atomic_store(&g_nifm_hold, 0); }
+ HLE_FORCE("_ZN2nn4nifm22IsNetworkRequestOnHoldEv", "offline: on hold for the first query after the submission", int, h_nifm_OnHold, void) {
+     int h = atomic_load(&g_nifm_hold);
+     while (h > 0 && !atomic_compare_exchange_weak(&g_nifm_hold, &h, h - 1)) {}
+     return h > 0;
+ }
+-HLE_FORCE("_ZN2nn4nifm18IsNetworkAvailableEv", "offline: the network is always unavailable", int, h_nifm_Available, void) { return 0; }
++HLE_FORCE("_ZN2nn4nifm18IsNetworkAvailableEv", "offline: the network is always unavailable (DM_NET=lan: available while the device has an IPv4)", int, h_nifm_Available, void) { return LAN && dm_lan_ip() != 0; }
+ // Returns bool (`and w0, w0, #1`, Metroid Dread's sdk+0x336210): whether the system's network screen resolved the error
+ HLE_FORCE("_ZN2nn4nifm31HandleNetworkRequestErrorResultEv", "offline: not resolved, shows no system network screen", unsigned, h_nifm_HandleErr, void) { return 0; }
+-HLE_FORCE("_ZN2nn4nifm26GetCurrentPrimaryIpAddressEPNS_6socket6InAddrE", "offline: no IP", Result, h_nifm_GetIp, uint32_t *a) { if (a) *a = 0; return RES_FAIL; }
++HLE_FORCE("_ZN2nn4nifm26GetCurrentPrimaryIpAddressEPNS_6socket6InAddrE", "offline: no IP (DM_NET=lan: the device's)", Result, h_nifm_GetIp, uint32_t *a) { uint32_t ip = LAN ? dm_lan_ip() : 0; if (a) *a = ip; return ip ? RES_OK : RES_FAIL; }
+ HLE_FORCE("_ZN2nn4nifm22GetCurrentProxySettingEPNS0_12ProxySettingE", "offline: no proxy setting", Result, h_nifm_GetProxy, void *p) { (void)p; return RES_FAIL; }
+ HLE_FORCE("nnsslInitialize", "connects to the ssl service; the network library's global init needs it to succeed, offline creates no session (cut)", Result, h_ssl_Initialize, void) { return RES_OK; }
+ HLE_FORCE("nnsslFinalize", "pairs with nnsslInitialize (cut)", Result, h_ssl_Finalize, void) { return RES_OK; }
+@@ -173,7 +184,11 @@ static int coop_mixed_poll(coop_node *cn, sk_pollfd *p, uint64_t n, int ms) {
+         left -= 2;
+     }
+ }
++static int efd_poll_one(void *one) {   // PEANUTS: hle_lan.c's poll asks this for a descriptor that is not its own: an eventfd's events now, else none
++    sk_pollfd *q = one; pthread_mutex_lock(&g_efd_mu); int k = efd_slot(q->fd), r = k >= 0 ? efd_ready(k, q->events) : 0; pthread_mutex_unlock(&g_efd_mu); return r;
++}
+ int dm_sk_poll(void *fds, uint64_t n, int ms) {   // also hle_offline.c's plain pollfd form
++    if (LAN) { sk_pollfd *q = fds; for (uint64_t i = 0; i < n; i++) if (q[i].fd >= 0 && dm_lan_fd(q[i].fd)) return dm_lan_poll(fds, n, ms, efd_poll_one); }   // PEANUTS
+     { coop_node *cn = dm_coop_node(); if (cn) { sk_pollfd *q = fds; for (uint64_t i = 0; i < n; i++) if (q[i].fd >= COOP_FD_BASE && coop_vnet_is(cn, q[i].fd)) return coop_mixed_poll(cn, q, n, ms); } }
+     sk_pollfd *p = fds; int any = 0;
+     pthread_mutex_lock(&g_efd_mu);
+@@ -198,15 +213,15 @@ int dm_sk_select(int nfds, const uint64_t *r, const uint64_t *w, const uint64_t
+     coop_node *cn = dm_coop_node();   // made (once) before the eventfd lock is taken
+     pthread_mutex_lock(&g_efd_mu);
+     for (int k = 0; k < 3; k++) for (int fd = 0; sets[k] && fd < nfds; fd++) if (sets[k][fd >> 6] >> (fd & 63) & 1) {
+-        if (efd_slot(fd) < 0 && !(cn && fd >= COOP_FD_BASE && coop_vnet_is(cn, fd))) { pthread_mutex_unlock(&g_efd_mu); return sk_fail(); }
++        if (efd_slot(fd) < 0 && !dm_lan_fd(fd) && !(cn && fd >= COOP_FD_BASE && coop_vnet_is(cn, fd))) { pthread_mutex_unlock(&g_efd_mu); return sk_fail(); }   // PEANUTS: dm_lan_fd
+         want[k][fd >> 6] |= 1ull << (fd & 63); any = 1;
+     }
+     pthread_mutex_unlock(&g_efd_mu);
+     int64_t ms = tv ? tv[0] * 1000 + tv[1] / 1000 : -1;
+     if (!any) return sk_idle(ms);
+-    sk_pollfd p[(EFD_MAX + DM_COOP_FD_MAX) * 3]; unsigned char from[sizeof p / sizeof *p];
++    sk_pollfd p[(EFD_MAX + DM_COOP_FD_MAX + 128) * 3]; unsigned char from[sizeof p / sizeof *p];
+     int np = 0, ev[3] = {SK_POLLIN, SK_POLLOUT, 0};
+-    for (int k = 0; k < 3; k++) for (int fd = 0; fd < nfds; fd++) if (want[k][fd >> 6] >> (fd & 63) & 1 && np < (EFD_MAX + DM_COOP_FD_MAX) * 3) {
++    for (int k = 0; k < 3; k++) for (int fd = 0; fd < nfds; fd++) if (want[k][fd >> 6] >> (fd & 63) & 1 && np < (EFD_MAX + DM_COOP_FD_MAX + 128) * 3) {
+         from[np] = (unsigned char)k; p[np++] = (sk_pollfd){fd, (int16_t)ev[k], 0};
+     }
+     int got = dm_sk_poll(p, (uint64_t)np, (int)ms);
+@@ -218,23 +233,23 @@ int dm_sk_select(int nfds, const uint64_t *r, const uint64_t *w, const uint64_t
+     for (int i = 0; i < np; i++) if (p[i].revents) { int k = from[i]; sets[k][p[i].fd >> 6] |= 1ull << (p[i].fd & 63); }
+     return got;
+ }
+-SKF("_ZN2nn6socket6SocketENS0_6FamilyENS0_4TypeENS0_8ProtocolE", h_sk_Socket, int a, int b, int c) { coop_node *cn = dm_coop_node(); if (cn) return dm_coop_ret(coop_vnet_socket(cn, a, b, c)); return sk_fail(); }
+-SKF("_ZN2nn6socket4BindEiPKNS0_8SockAddrEj", h_sk_Bind, int s, const void *a, unsigned n) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_bind(dm_coop_node(), s, a, n)); return sk_fail(); }
+-SKF("_ZN2nn6socket7ConnectEiPKNS0_8SockAddrEj", h_sk_Connect, int s, const void *a, unsigned n) { (void)s; (void)a; (void)n; return sk_fail(); }
+-SKF("_ZN2nn6socket6ListenEii", h_sk_Listen, int s, int n) { (void)s; (void)n; return sk_fail(); }
+-SKF("_ZN2nn6socket6AcceptEiPNS0_8SockAddrEPj", h_sk_Accept, int s, void *a, unsigned *n) { (void)s; (void)a; (void)n; return sk_fail(); }
+-SKF("_ZN2nn6socket5CloseEi", h_sk_Close, int s) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_close(dm_coop_node(), s)); return efd_close(s) ? 0 : sk_fail(); }
+-SKF("_ZN2nn6socket11GetPeerNameEiPNS0_8SockAddrEPj", h_sk_GetPeerName, int s, void *a, unsigned *n) { (void)s; (void)a; (void)n; return sk_fail(); }
+-SKF("_ZN2nn6socket11GetSockNameEiPNS0_8SockAddrEPj", h_sk_GetSockName, int s, void *a, unsigned *n) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_getsockname(dm_coop_node(), s, a, n)); return sk_fail(); }
+-SKF("_ZN2nn6socket10GetSockOptEiNS0_5LevelENS0_6OptionEPvPj", h_sk_GetSockOpt, int s, int l, int o, void *v, unsigned *n) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_getsockopt(dm_coop_node(), s, l, o, v, n)); return sk_fail(); }
+-SKF("_ZN2nn6socket10SetSockOptEiNS0_5LevelENS0_6OptionEPKvj", h_sk_SetSockOpt, int s, int l, int o, const void *v, unsigned n) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_setsockopt(dm_coop_node(), s, l, o, v, n)); return sk_fail(); }
+-SKF("_ZN2nn6socket5FcntlEiNS0_12FcntlCommandEz", h_sk_Fcntl, int s, int c, long a) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_fcntl(dm_coop_node(), s, c, (int)a)); int r; return efd_fcntl(s, c, a, &r) ? r : sk_fail(); }
++SKF("_ZN2nn6socket6SocketENS0_6FamilyENS0_4TypeENS0_8ProtocolE", h_sk_Socket, int a, int b, int c) { if (LAN) return dm_lan_socket(a, b, c); coop_node *cn = dm_coop_node(); if (cn) return dm_coop_ret(coop_vnet_socket(cn, a, b, c)); return sk_fail(); }
++SKF("_ZN2nn6socket4BindEiPKNS0_8SockAddrEj", h_sk_Bind, int s, const void *a, unsigned n) { if (dm_lan_fd(s)) return dm_lan_bind(s, a, n); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_bind(dm_coop_node(), s, a, n)); return sk_fail(); }
++SKF("_ZN2nn6socket7ConnectEiPKNS0_8SockAddrEj", h_sk_Connect, int s, const void *a, unsigned n) { if (dm_lan_fd(s)) return dm_lan_connect(s, a, n); (void)s; (void)a; (void)n; return sk_fail(); }
++SKF("_ZN2nn6socket6ListenEii", h_sk_Listen, int s, int n) { if (dm_lan_fd(s)) return dm_lan_listen(s, n); (void)s; (void)n; return sk_fail(); }
++SKF("_ZN2nn6socket6AcceptEiPNS0_8SockAddrEPj", h_sk_Accept, int s, void *a, unsigned *n) { if (dm_lan_fd(s)) return dm_lan_accept(s, a, n); (void)s; (void)a; (void)n; return sk_fail(); }
++SKF("_ZN2nn6socket5CloseEi", h_sk_Close, int s) { if (dm_lan_fd(s)) return dm_lan_close(s); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_close(dm_coop_node(), s)); return efd_close(s) ? 0 : sk_fail(); }
++SKF("_ZN2nn6socket11GetPeerNameEiPNS0_8SockAddrEPj", h_sk_GetPeerName, int s, void *a, unsigned *n) { if (dm_lan_fd(s)) return dm_lan_sockname(s, a, n, 1); (void)s; (void)a; (void)n; return sk_fail(); }
++SKF("_ZN2nn6socket11GetSockNameEiPNS0_8SockAddrEPj", h_sk_GetSockName, int s, void *a, unsigned *n) { if (dm_lan_fd(s)) return dm_lan_sockname(s, a, n, 0); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_getsockname(dm_coop_node(), s, a, n)); return sk_fail(); }
++SKF("_ZN2nn6socket10GetSockOptEiNS0_5LevelENS0_6OptionEPvPj", h_sk_GetSockOpt, int s, int l, int o, void *v, unsigned *n) { if (dm_lan_fd(s)) return dm_lan_getsockopt(s, l, o, v, n); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_getsockopt(dm_coop_node(), s, l, o, v, n)); return sk_fail(); }
++SKF("_ZN2nn6socket10SetSockOptEiNS0_5LevelENS0_6OptionEPKvj", h_sk_SetSockOpt, int s, int l, int o, const void *v, unsigned n) { if (dm_lan_fd(s)) return dm_lan_setsockopt(s, l, o, v, n); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_setsockopt(dm_coop_node(), s, l, o, v, n)); return sk_fail(); }
++SKF("_ZN2nn6socket5FcntlEiNS0_12FcntlCommandEz", h_sk_Fcntl, int s, int c, long a) { if (dm_lan_fd(s)) return dm_lan_fcntl(s, c, a); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_fcntl(dm_coop_node(), s, c, (int)a)); int r; return efd_fcntl(s, c, a, &r) ? r : sk_fail(); }
+ // SDK 21 overloads Star Fox imports: plain sockaddr, the ShutdownMethod enum, Read / Write and a name lookup without options; SetAllocator keeps nothing, as no session is created
+-SKF("_ZN2nn6socket11GetPeerNameEiP8sockaddrPj", h_sk_GetPeerName21, int s, void *a, unsigned *n) { (void)s; (void)a; (void)n; return sk_fail(); }
+-SKF("_ZN2nn6socket8ShutdownEiNS0_14ShutdownMethodE", h_sk_Shutdown21, int s, int how) { (void)how; if (dm_coop_vfd(s)) return 0; return sk_fail(); }
+-HLE_FORCE("_ZN2nn6socket4ReadEiPvm", "bsd socket service (cut)", long, h_sk_Read, int s, void *b, unsigned long n) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_recvfrom(dm_coop_node(), s, b, n, 0, NULL, NULL)); return sk_fail(); }
+-HLE_FORCE("_ZN2nn6socket5WriteEiPKvm", "bsd socket service (cut)", long, h_sk_Write, int s, const void *b, unsigned long n) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_sendto(dm_coop_node(), s, b, n, 0, NULL, 0)); return sk_fail(); }
+-HLE_FORCE("_ZN2nn6socket16GetHostEntByNameEPKc", "name resolution (cut): NULL", void *, h_sk_GetHostEnt21, const char *n) { (void)n; t_skerr = SK_ENETDOWN; return NULL; }
++SKF("_ZN2nn6socket11GetPeerNameEiP8sockaddrPj", h_sk_GetPeerName21, int s, void *a, unsigned *n) { if (dm_lan_fd(s)) return dm_lan_sockname(s, a, n, 1); (void)s; (void)a; (void)n; return sk_fail(); }
++SKF("_ZN2nn6socket8ShutdownEiNS0_14ShutdownMethodE", h_sk_Shutdown21, int s, int how) { if (dm_lan_fd(s)) return dm_lan_shutdown(s, how); (void)how; if (dm_coop_vfd(s)) return 0; return sk_fail(); }
++HLE_FORCE("_ZN2nn6socket4ReadEiPvm", "bsd socket service (cut)", long, h_sk_Read, int s, void *b, unsigned long n) { if (dm_lan_fd(s)) return dm_lan_recvfrom(s, b, n, 0, NULL, NULL); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_recvfrom(dm_coop_node(), s, b, n, 0, NULL, NULL)); return sk_fail(); }
++HLE_FORCE("_ZN2nn6socket5WriteEiPKvm", "bsd socket service (cut)", long, h_sk_Write, int s, const void *b, unsigned long n) { if (dm_lan_fd(s)) return dm_lan_sendto(s, b, n, 0, NULL, 0); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_sendto(dm_coop_node(), s, b, n, 0, NULL, 0)); return sk_fail(); }
++HLE_FORCE("_ZN2nn6socket16GetHostEntByNameEPKc", "name resolution (cut): NULL", void *, h_sk_GetHostEnt21, const char *n) { if (LAN) return dm_lan_gethostbyname(n); (void)n; t_skerr = SK_ENETDOWN; return NULL; }
+ HLE_FORCE("_ZN2nn6socket12SetAllocatorEPNS_14MemoryResourceE", "socket library allocator; no session is created, ignored", void, h_sk_SetAlloc, void *r) { (void)r; }
+ SKF("_ZN2nn6socket4PollEPNS0_6PollFdEmi", h_sk_Poll, void *f, unsigned long n, int t) { return dm_sk_poll(f, n, t); }
+ // The C library's poll (SDK 21's nnmusl, Star Fox): it needs the socket state of the initialization cut above and fails with EFAULT without it, which the game's loop takes as fatal, so it goes
+@@ -243,21 +258,21 @@ SKF("poll", h_libc_Poll, void *f, unsigned long n, int t) { return dm_sk_poll(f,
+ SKF("_ZN2nn6socket6SelectEiPNS0_5FdSetES2_S2_PNS0_7TimeValE", h_sk_Select, int n, void *r, void *w, void *e, void *t) { return dm_sk_select(n, r, w, e, t); }
+ SKF("_ZN2nn6socket17ResolverGetOptionEPNS0_14ResolverOptionENS0_17ResolverOptionKeyE", h_sk_ResGet, void *o, int k) { (void)o; (void)k; return sk_fail(); }
+ SKF("_ZN2nn6socket17ResolverSetOptionERKNS0_14ResolverOptionE", h_sk_ResSet, const void *o) { (void)o; return sk_fail(); }
+-HLE_FORCE("_ZN2nn6socket4RecvEiPvmNS0_7MsgFlagE", "bsd socket service (cut)", long, h_sk_Recv, int s, void *b, unsigned long n, int f) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_recvfrom(dm_coop_node(), s, b, n, f, NULL, NULL)); return sk_fail(); }
+-HLE_FORCE("_ZN2nn6socket8RecvFromEiPvmNS0_7MsgFlagEPNS0_8SockAddrEPj", "bsd socket service (cut)", long, h_sk_RecvFrom, int s, void *b, unsigned long n, int f, void *a, unsigned *al) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_recvfrom(dm_coop_node(), s, b, n, f, a, al)); return sk_fail(); }
+-HLE_FORCE("_ZN2nn6socket4SendEiPKvmNS0_7MsgFlagE", "bsd socket service (cut)", long, h_sk_Send, int s, const void *b, unsigned long n, int f) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_sendto(dm_coop_node(), s, b, n, f, NULL, 0)); return sk_fail(); }
+-HLE_FORCE("_ZN2nn6socket11GetAddrInfoEPKcS2_PKNS0_8AddrInfoEPPS3_", "name resolution (cut): EAI_FAIL", int, h_sk_GetAddrInfo, const char *h, const char *s, const void *hint, void **res) {
++HLE_FORCE("_ZN2nn6socket4RecvEiPvmNS0_7MsgFlagE", "bsd socket service (cut)", long, h_sk_Recv, int s, void *b, unsigned long n, int f) { if (dm_lan_fd(s)) return dm_lan_recvfrom(s, b, n, f, NULL, NULL); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_recvfrom(dm_coop_node(), s, b, n, f, NULL, NULL)); return sk_fail(); }
++HLE_FORCE("_ZN2nn6socket8RecvFromEiPvmNS0_7MsgFlagEPNS0_8SockAddrEPj", "bsd socket service (cut)", long, h_sk_RecvFrom, int s, void *b, unsigned long n, int f, void *a, unsigned *al) { if (dm_lan_fd(s)) return dm_lan_recvfrom(s, b, n, f, a, al); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_recvfrom(dm_coop_node(), s, b, n, f, a, al)); return sk_fail(); }
++HLE_FORCE("_ZN2nn6socket4SendEiPKvmNS0_7MsgFlagE", "bsd socket service (cut)", long, h_sk_Send, int s, const void *b, unsigned long n, int f) { if (dm_lan_fd(s)) return dm_lan_sendto(s, b, n, f, NULL, 0); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_sendto(dm_coop_node(), s, b, n, f, NULL, 0)); return sk_fail(); }
++HLE_FORCE("_ZN2nn6socket11GetAddrInfoEPKcS2_PKNS0_8AddrInfoEPPS3_", "name resolution (cut): EAI_FAIL", int, h_sk_GetAddrInfo, const char *h, const char *s, const void *hint, void **res) { if (LAN) return dm_lan_getaddrinfo(h, s, hint, res);
+     (void)h; (void)s; (void)hint; if (res) *res = NULL; return 4;   // EAI_FAIL
+ }
+-HLE_FORCE("_ZN2nn6socket12FreeAddrInfoEPNS0_8AddrInfoE", "pairs with GetAddrInfo (cut)", void, h_sk_FreeAddrInfo, void *ai) { (void)ai; }
+-HLE_FORCE("_ZN2nn6socket16GetHostEntByNameEPKcPKNS0_14ResolverOptionEm", "name resolution (cut): NULL", void *, h_sk_GetHostEnt, const char *n, const void *o, unsigned long c) { (void)n; (void)o; (void)c; t_skerr = SK_ENETDOWN; return NULL; }
++HLE_FORCE("_ZN2nn6socket12FreeAddrInfoEPNS0_8AddrInfoE", "pairs with GetAddrInfo (cut)", void, h_sk_FreeAddrInfo, void *ai) { if (LAN) { dm_lan_freeaddrinfo(ai); return; } (void)ai; }
++HLE_FORCE("_ZN2nn6socket16GetHostEntByNameEPKcPKNS0_14ResolverOptionEm", "name resolution (cut): NULL", void *, h_sk_GetHostEnt, const char *n, const void *o, unsigned long c) { if (LAN) return dm_lan_gethostbyname(n); (void)n; (void)o; (void)c; t_skerr = SK_ENETDOWN; return NULL; }
+ HLE_FORCE("_ZN2nn6socket12GetLastErrorEv", "socket error code kept by the host", int, h_sk_GetLastError, void) { return t_skerr; }
+ // C interface
+ SKF("nnsocketSocket", h_nsk_Socket, int a, int b, int c) { return h_sk_Socket(a, b, c); }
+ SKF("nnsocketBind", h_nsk_Bind, int s, const void *a, unsigned n) { return h_sk_Bind(s, a, n); }
+-SKF("nnsocketConnect", h_nsk_Connect, int s, const void *a, unsigned n) { (void)s; (void)a; (void)n; return sk_fail(); }
++SKF("nnsocketConnect", h_nsk_Connect, int s, const void *a, unsigned n) { if (dm_lan_fd(s)) return dm_lan_connect(s, a, n); (void)s; (void)a; (void)n; return sk_fail(); }
+ SKF("nnsocketClose", h_nsk_Close, int s) { return h_sk_Close(s); }
+-SKF("nnsocketGetPeerName", h_nsk_GetPeerName, int s, void *a, unsigned *n) { (void)s; (void)a; (void)n; return sk_fail(); }
++SKF("nnsocketGetPeerName", h_nsk_GetPeerName, int s, void *a, unsigned *n) { if (dm_lan_fd(s)) return dm_lan_sockname(s, a, n, 1); (void)s; (void)a; (void)n; return sk_fail(); }
+ SKF("nnsocketGetSockName", h_nsk_GetSockName, int s, void *a, unsigned *n) { return h_sk_GetSockName(s, a, n); }
+ SKF("nnsocketGetSockOpt", h_nsk_GetSockOpt, int s, int l, int o, void *v, unsigned *n) { return h_sk_GetSockOpt(s, l, o, v, n); }
+ SKF("nnsocketSetSockOpt", h_nsk_SetSockOpt, int s, int l, int o, const void *v, unsigned n) { return h_sk_SetSockOpt(s, l, o, v, n); }
+@@ -265,9 +280,9 @@ SKF("nnsocketFcntl", h_nsk_Fcntl, int s, int c, long a) { return h_sk_Fcntl(s, c
+ SKF("nnsocketPoll", h_nsk_Poll, void *f, unsigned long n, int t) { return dm_sk_poll(f, n, t); }
+ SKF("nnsocketResolverGetOption", h_nsk_ResGet, void *o, int k) { (void)o; (void)k; return sk_fail(); }
+ SKF("nnsocketResolverSetOption", h_nsk_ResSet, const void *o) { (void)o; return sk_fail(); }
+-HLE_FORCE("nnsocketRecv", "bsd socket service (cut)", long, h_nsk_Recv, int s, void *b, unsigned long n, int f) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_recvfrom(dm_coop_node(), s, b, n, f, NULL, NULL)); return sk_fail(); }
+-HLE_FORCE("nnsocketSend", "bsd socket service (cut)", long, h_nsk_Send, int s, const void *b, unsigned long n, int f) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_sendto(dm_coop_node(), s, b, n, f, NULL, 0)); return sk_fail(); }
+-HLE_FORCE("nnsocketGetHostByNameWithOptions", "name resolution (cut): NULL", void *, h_nsk_GetHost, const char *n, const void *o, unsigned long c) { (void)n; (void)o; (void)c; t_skerr = SK_ENETDOWN; return NULL; }
++HLE_FORCE("nnsocketRecv", "bsd socket service (cut)", long, h_nsk_Recv, int s, void *b, unsigned long n, int f) { if (dm_lan_fd(s)) return dm_lan_recvfrom(s, b, n, f, NULL, NULL); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_recvfrom(dm_coop_node(), s, b, n, f, NULL, NULL)); return sk_fail(); }
++HLE_FORCE("nnsocketSend", "bsd socket service (cut)", long, h_nsk_Send, int s, const void *b, unsigned long n, int f) { if (dm_lan_fd(s)) return dm_lan_sendto(s, b, n, f, NULL, 0); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_sendto(dm_coop_node(), s, b, n, f, NULL, 0)); return sk_fail(); }
++HLE_FORCE("nnsocketGetHostByNameWithOptions", "name resolution (cut): NULL", void *, h_nsk_GetHost, const char *n, const void *o, unsigned long c) { if (LAN) return dm_lan_gethostbyname(n); (void)n; (void)o; (void)c; t_skerr = SK_ENETDOWN; return NULL; }
+ HLE_FORCE("nnsocketGetLastErrno", "socket error code kept by the host", int, h_nsk_GetErrno, void) { return t_skerr; }
+ HLE_FORCE("nnsocketSetLastErrno", "socket error code kept by the host", void, h_nsk_SetErrno, int e) { t_skerr = e; }
+ 
+@@ -307,3 +322,95 @@ SSC("nnsslConnectionSetNextAlpnProto", h_nssl_SetAlpn) SSC("nnsslConnectionSetOp
+ SSC("nnsslConnectionSetSessionCacheMode", h_nssl_SetCache) SSC("nnsslConnectionSetSocketDescriptor", h_nssl_SetSock)
+ SSC("nnsslConnectionSetVerifyOption", h_nssl_SetVerify) SSC("nnsslConnectionWrite", h_nssl_Write)
+ SSC("nnsslContextDestroy", h_nssl_CtxDestroy) SSC("nnsslContextGetContextId", h_nssl_CtxGetId)
++
++// PEANUTS begin: the C library's socket names, as the socket calls above. Unity's IL2CPP runtime calls the BSD names (socket, recvfrom, sendto, ioctl ...: Let's
++// Sing 2026's LiteNetLib); the mod's plain-int nn::socket ones are hle_offline.c's. With DM_NET=lan our descriptors (hle_lan.c) are served here; everything
++// else goes on to the SDK's own definition, as before these takeovers existed: close, fcntl and ioctl are the C library's for files as well (taking them
++// over whole stopped Let's Sing at its loading screen, 2026-12-09), and the other names keep the SDK's offline behaviour
++#define SDK_FN(type, name) static __typeof__(type) sdk_##name##_fn; if (!sdk_##name##_fn) sdk_##name##_fn = (type)guest_sym(#name)
++HLE_FORCE("socket", "bsd sockets: the host's with DM_NET=lan, else the SDK's", int, h_bsd_socket, int a, int b, int c) {
++    if (LAN) return dm_lan_socket(a, b, c);
++    SDK_FN(int (*)(int, int, int), socket); return sdk_socket_fn ? sdk_socket_fn(a, b, c) : sk_fail();
++}
++HLE_FORCE("bind", "bsd sockets: the host's with DM_NET=lan, else the SDK's", int, h_bsd_bind, int s, const void *a, unsigned n) {
++    if (dm_lan_fd(s)) return dm_lan_bind(s, a, n);
++    SDK_FN(int (*)(int, const void *, unsigned), bind); return sdk_bind_fn ? sdk_bind_fn(s, a, n) : sk_fail();
++}
++HLE_FORCE("connect", "bsd sockets: the host's with DM_NET=lan, else the SDK's", int, h_bsd_connect, int s, const void *a, unsigned n) {
++    if (dm_lan_fd(s)) return dm_lan_connect(s, a, n);
++    SDK_FN(int (*)(int, const void *, unsigned), connect); return sdk_connect_fn ? sdk_connect_fn(s, a, n) : sk_fail();
++}
++HLE_FORCE("listen", "bsd sockets: the host's with DM_NET=lan, else the SDK's", int, h_bsd_listen, int s, int n) {
++    if (dm_lan_fd(s)) return dm_lan_listen(s, n);
++    SDK_FN(int (*)(int, int), listen); return sdk_listen_fn ? sdk_listen_fn(s, n) : sk_fail();
++}
++HLE_FORCE("accept", "bsd sockets: the host's with DM_NET=lan, else the SDK's", int, h_bsd_accept, int s, void *a, unsigned *n) {
++    if (dm_lan_fd(s)) return dm_lan_accept(s, a, n);
++    SDK_FN(int (*)(int, void *, unsigned *), accept); return sdk_accept_fn ? sdk_accept_fn(s, a, n) : sk_fail();
++}
++HLE_FORCE("close", "our sockets with DM_NET=lan; every other descriptor (files too) the SDK's", int, h_bsd_close, int s) {
++    if (dm_lan_fd(s)) return dm_lan_close(s);
++    SDK_FN(int (*)(int), close); return sdk_close_fn ? sdk_close_fn(s) : sk_fail();
++}
++HLE_FORCE("shutdown", "bsd sockets: the host's with DM_NET=lan, else the SDK's", int, h_bsd_shutdown, int s, int how) {
++    if (dm_lan_fd(s)) return dm_lan_shutdown(s, how);
++    SDK_FN(int (*)(int, int), shutdown); return sdk_shutdown_fn ? sdk_shutdown_fn(s, how) : sk_fail();
++}
++HLE_FORCE("getsockname", "bsd sockets: the host's with DM_NET=lan, else the SDK's", int, h_bsd_getsockname, int s, void *a, unsigned *n) {
++    if (dm_lan_fd(s)) return dm_lan_sockname(s, a, n, 0);
++    SDK_FN(int (*)(int, void *, unsigned *), getsockname); return sdk_getsockname_fn ? sdk_getsockname_fn(s, a, n) : sk_fail();
++}
++HLE_FORCE("getpeername", "bsd sockets: the host's with DM_NET=lan, else the SDK's", int, h_bsd_getpeername, int s, void *a, unsigned *n) {
++    if (dm_lan_fd(s)) return dm_lan_sockname(s, a, n, 1);
++    SDK_FN(int (*)(int, void *, unsigned *), getpeername); return sdk_getpeername_fn ? sdk_getpeername_fn(s, a, n) : sk_fail();
++}
++HLE_FORCE("getsockopt", "bsd sockets: the host's with DM_NET=lan, else the SDK's", int, h_bsd_getsockopt, int s, int l, int o, void *v, unsigned *n) {
++    if (dm_lan_fd(s)) return dm_lan_getsockopt(s, l, o, v, n);
++    SDK_FN(int (*)(int, int, int, void *, unsigned *), getsockopt); return sdk_getsockopt_fn ? sdk_getsockopt_fn(s, l, o, v, n) : sk_fail();
++}
++HLE_FORCE("setsockopt", "bsd sockets: the host's with DM_NET=lan, else the SDK's", int, h_bsd_setsockopt, int s, int l, int o, const void *v, unsigned n) {
++    if (dm_lan_fd(s)) return dm_lan_setsockopt(s, l, o, v, n);
++    SDK_FN(int (*)(int, int, int, const void *, unsigned), setsockopt); return sdk_setsockopt_fn ? sdk_setsockopt_fn(s, l, o, v, n) : sk_fail();
++}
++// variadic on the guest: the third argument is in x2 (hle.h)
++HLE_FORCE("fcntl", "our sockets with DM_NET=lan; every other descriptor (files too) the SDK's", int, h_bsd_fcntl, int s, int c, long a) {
++    if (dm_lan_fd(s)) return dm_lan_fcntl(s, c, a);
++    SDK_FN(int (*)(int, int, long), fcntl); return sdk_fcntl_fn ? sdk_fcntl_fn(s, c, a) : sk_fail();
++}
++HLE_FORCE("ioctl", "our sockets with DM_NET=lan (FIONREAD, FIONBIO); every other descriptor the SDK's", int, h_bsd_ioctl, int s, unsigned long r, void *a) {
++    if (dm_lan_fd(s)) return dm_lan_ioctl(s, r, a);
++    SDK_FN(int (*)(int, unsigned long, void *), ioctl); return sdk_ioctl_fn ? sdk_ioctl_fn(s, r, a) : sk_fail();
++}
++HLE_FORCE("recv", "bsd sockets: the host's with DM_NET=lan, else the SDK's", long, h_bsd_recv, int s, void *b, unsigned long n, int f) {
++    if (dm_lan_fd(s)) return dm_lan_recvfrom(s, b, n, f, NULL, NULL);
++    SDK_FN(long (*)(int, void *, unsigned long, int), recv); return sdk_recv_fn ? sdk_recv_fn(s, b, n, f) : sk_fail();
++}
++HLE_FORCE("send", "bsd sockets: the host's with DM_NET=lan, else the SDK's", long, h_bsd_send, int s, const void *b, unsigned long n, int f) {
++    if (dm_lan_fd(s)) return dm_lan_sendto(s, b, n, f, NULL, 0);
++    SDK_FN(long (*)(int, const void *, unsigned long, int), send); return sdk_send_fn ? sdk_send_fn(s, b, n, f) : sk_fail();
++}
++HLE_FORCE("recvfrom", "bsd sockets: the host's with DM_NET=lan, else the SDK's", long, h_bsd_recvfrom, int s, void *b, unsigned long n, int f, void *a, unsigned *al) {
++    if (dm_lan_fd(s)) return dm_lan_recvfrom(s, b, n, f, a, al);
++    SDK_FN(long (*)(int, void *, unsigned long, int, void *, unsigned *), recvfrom); return sdk_recvfrom_fn ? sdk_recvfrom_fn(s, b, n, f, a, al) : sk_fail();
++}
++HLE_FORCE("sendto", "bsd sockets: the host's with DM_NET=lan, else the SDK's", long, h_bsd_sendto, int s, const void *b, unsigned long n, int f, const void *a, unsigned al) {
++    if (dm_lan_fd(s)) return dm_lan_sendto(s, b, n, f, a, al);
++    SDK_FN(long (*)(int, const void *, unsigned long, int, const void *, unsigned), sendto); return sdk_sendto_fn ? sdk_sendto_fn(s, b, n, f, a, al) : sk_fail();
++}
++HLE_FORCE("gethostbyname", "name resolution: the host's with DM_NET=lan, else the SDK's", void *, h_bsd_gethostbyname, const char *n) {
++    if (LAN) return dm_lan_gethostbyname(n);
++    SDK_FN(void *(*)(const char *), gethostbyname); return sdk_gethostbyname_fn ? sdk_gethostbyname_fn(n) : NULL;
++}
++HLE_FORCE("getifaddrs", "this device's interfaces: loopback and the Wi-Fi IPv4 with DM_NET=lan, else the SDK's", int, h_bsd_getifaddrs, void **out) {
++    if (LAN) return dm_lan_getifaddrs(out);
++    SDK_FN(int (*)(void **), getifaddrs); return sdk_getifaddrs_fn ? sdk_getifaddrs_fn(out) : sk_fail();
++}
++HLE_FORCE("freeifaddrs", "pairs with getifaddrs", void, h_bsd_freeifaddrs, void *p) {
++    if (LAN) { dm_lan_freeifaddrs(p); return; }
++    SDK_FN(void (*)(void *), freeifaddrs); if (sdk_freeifaddrs_fn) sdk_freeifaddrs_fn(p);
++}
++HLE_FORCE("freeaddrinfo", "pairs with getaddrinfo", void, h_bsd_freeaddrinfo, void *p) {
++    if (LAN) { dm_lan_freeaddrinfo(p); return; }
++    SDK_FN(void (*)(void *), freeaddrinfo); if (sdk_freeaddrinfo_fn) sdk_freeaddrinfo_fn(p);
++}
++// PEANUTS end
+diff --git a/dm/host/hle_offline.c b/dm/host/hle_offline.c
+index 50ba958..a6cfd41 100644
+--- a/dm/host/hle_offline.c
++++ b/dm/host/hle_offline.c
+@@ -65,32 +65,40 @@ enum { SK_ENETDOWN = 50, SK_EAI_FAIL = 4 };
+ // With a co-op node GetLastErrno reads the shared BSD error. Offline keeps the
+ // legacy thread-error behavior (including eventfds) exactly as before.
+ static int sk_plain_fail(void) { if (dm_coop_node()) dm_sk_seterr(SK_ENETDOWN); return -1; }
++// PEANUTS begin: DM_NET=lan, the host's own sockets (hle_lan.c) for these SDK overloads as well (the Let's Sing mod's nn::socket calls)
++int dm_lan_on(void); int dm_lan_fd(int fd);
++int dm_lan_socket(int f, int t, int p); int dm_lan_bind(int fd, const void *a, unsigned n); int dm_lan_connect(int fd, const void *a, unsigned n);
++int dm_lan_accept(int fd, void *a, unsigned *n); int dm_lan_shutdown(int fd, int how); int dm_lan_sockname(int fd, void *a, unsigned *n, int peer);
++long dm_lan_recvfrom(int fd, void *b, unsigned long n, int f, void *a, unsigned *al); long dm_lan_sendto(int fd, const void *b, unsigned long n, int f, const void *a, unsigned al);
++int dm_lan_fcntl(int fd, int cmd, long arg); int dm_lan_setsockopt(int fd, int l, int o, const void *v, unsigned n); int dm_lan_getsockopt(int fd, int l, int o, void *v, unsigned *n);
++int dm_lan_getaddrinfo(const char *node, const char *service, const void *hints, void **out); void dm_lan_freeaddrinfo(void *p);
++// PEANUTS end
+ HLE_FORCE("_ZN2nn6socket10InitializeEPvmmi", "connects to the bsd socket service; offline, creates no session (cut)", Result, h_sk_Init4, void *mem, uint64_t sz, uint64_t alloc, int conc) { (void)mem; (void)sz; (void)alloc; (void)conc; return RES_OK; }
+ HLE_FORCE("_ZN2nn6socket8FinalizeEv", "pairs with Initialize (cut)", Result, h_sk_Fini, void) { return RES_OK; }
+-HLE_FORCE("_ZN2nn6socket12GetLastErrnoEv", "offline: ENETDOWN", int, h_sk_Errno, void) { return dm_coop_node() ? dm_sk_geterr() : SK_ENETDOWN; }
+-HLE_FORCE("_ZN2nn6socket6SocketEiii", "offline (cut): -1", int, h_sk_Socket3i, int a, int b, int c) { coop_node *cn = dm_coop_node(); if (cn) return dm_coop_ret(coop_vnet_socket(cn, a, b, c)); return sk_plain_fail(); }
+-HLE_FORCE("_ZN2nn6socket8ShutdownEii", "offline (cut)", int, h_sk_Shutdown, int s, int h) { (void)h; if (dm_coop_vfd(s)) return 0; return sk_plain_fail(); }
+-HLE_FORCE("_ZN2nn6socket4BindEiPK8sockaddrj", "offline (cut)", int, h_sk_Bind, int s, const void *a, unsigned n) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_bind(dm_coop_node(), s, a, n)); return sk_plain_fail(); }
++HLE_FORCE("_ZN2nn6socket12GetLastErrnoEv", "offline: ENETDOWN", int, h_sk_Errno, void) { if (dm_lan_on()) return dm_sk_geterr(); return dm_coop_node() ? dm_sk_geterr() : SK_ENETDOWN; }
++HLE_FORCE("_ZN2nn6socket6SocketEiii", "offline (cut): -1", int, h_sk_Socket3i, int a, int b, int c) { if (dm_lan_on()) return dm_lan_socket(a, b, c); coop_node *cn = dm_coop_node(); if (cn) return dm_coop_ret(coop_vnet_socket(cn, a, b, c)); return sk_plain_fail(); }
++HLE_FORCE("_ZN2nn6socket8ShutdownEii", "offline (cut)", int, h_sk_Shutdown, int s, int h) { if (dm_lan_fd(s)) return dm_lan_shutdown(s, h); (void)h; if (dm_coop_vfd(s)) return 0; return sk_plain_fail(); }
++HLE_FORCE("_ZN2nn6socket4BindEiPK8sockaddrj", "offline (cut)", int, h_sk_Bind, int s, const void *a, unsigned n) { if (dm_lan_fd(s)) return dm_lan_bind(s, a, n); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_bind(dm_coop_node(), s, a, n)); return sk_plain_fail(); }
+ int dm_sk_poll(void *fds, uint64_t n, int ms);   // hle_net.c: nothing to wait on → the timeout passes, 0; else -1
+ int dm_sk_select(int nfds, const uint64_t *r, const uint64_t *w, const uint64_t *e, const int64_t *tv);
+ HLE_FORCE("_ZN2nn6socket4PollEP6pollfdmi", "offline: waits out the timeout when there is nothing to wait on, else fails", int, h_sk_Poll, void *p, uint64_t n, int t) { return dm_sk_poll(p, n, t); }
+ // SDK 4's Select with plain fd_set / timeval (Dark Souls Remastered)
+ HLE_FORCE("_ZN2nn6socket6SelectEiP6fd_setS2_S2_P7timeval", "offline: waits out the timeout when there is nothing to wait on, else fails", int, h_sk_Select2, int n, void *r, void *w, void *e, void *t) { return dm_sk_select(n, r, w, e, t); }
+-HLE_FORCE("_ZN2nn6socket6SendToEiPKvmiPK8sockaddrj", "offline (cut)", long, h_sk_SendTo, int s, const void *b, unsigned long n, int f, const void *a, unsigned al) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_sendto(dm_coop_node(), s, b, n, f, a, al)); return sk_plain_fail(); }
+-HLE_FORCE("_ZN2nn6socket6SendToEiPKvmNS0_7MsgFlagEPKNS0_8SockAddrEj", "offline (cut)", long, h_sk_SendTo2, int s, const void *b, unsigned long n, int f, const void *a, unsigned al) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_sendto(dm_coop_node(), s, b, n, f, a, al)); return sk_plain_fail(); }
+-HLE_FORCE("_ZN2nn6socket8RecvFromEiPvmiP8sockaddrPj", "offline (cut)", long, h_sk_RecvFrom2, int s, void *b, unsigned long n, int f, void *a, unsigned *al) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_recvfrom(dm_coop_node(), s, b, n, f, a, al)); return sk_plain_fail(); }
+-HLE_FORCE("_ZN2nn6socket11GetAddrInfoEPKcS2_PK8addrinfoPPS3_", "name resolution (cut): EAI_FAIL", int, h_sk_Gai2, const char *h, const char *s, const void *hint, void **res) { (void)h; (void)s; (void)hint; if (res) *res = NULL; return SK_EAI_FAIL; }
+-HLE_FORCE("_ZN2nn6socket12FreeAddrInfoEP8addrinfo", "pairs with GetAddrInfo (cut)", void, h_sk_FreeAi2, void *ai) { (void)ai; }
++HLE_FORCE("_ZN2nn6socket6SendToEiPKvmiPK8sockaddrj", "offline (cut)", long, h_sk_SendTo, int s, const void *b, unsigned long n, int f, const void *a, unsigned al) { if (dm_lan_fd(s)) return dm_lan_sendto(s, b, n, f, a, al); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_sendto(dm_coop_node(), s, b, n, f, a, al)); return sk_plain_fail(); }
++HLE_FORCE("_ZN2nn6socket6SendToEiPKvmNS0_7MsgFlagEPKNS0_8SockAddrEj", "offline (cut)", long, h_sk_SendTo2, int s, const void *b, unsigned long n, int f, const void *a, unsigned al) { if (dm_lan_fd(s)) return dm_lan_sendto(s, b, n, f, a, al); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_sendto(dm_coop_node(), s, b, n, f, a, al)); return sk_plain_fail(); }
++HLE_FORCE("_ZN2nn6socket8RecvFromEiPvmiP8sockaddrPj", "offline (cut)", long, h_sk_RecvFrom2, int s, void *b, unsigned long n, int f, void *a, unsigned *al) { if (dm_lan_fd(s)) return dm_lan_recvfrom(s, b, n, f, a, al); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_recvfrom(dm_coop_node(), s, b, n, f, a, al)); return sk_plain_fail(); }
++HLE_FORCE("_ZN2nn6socket11GetAddrInfoEPKcS2_PK8addrinfoPPS3_", "name resolution (cut): EAI_FAIL", int, h_sk_Gai2, const char *h, const char *s, const void *hint, void **res) { if (dm_lan_on()) return dm_lan_getaddrinfo(h, s, hint, res); (void)h; (void)s; (void)hint; if (res) *res = NULL; return SK_EAI_FAIL; }
++HLE_FORCE("_ZN2nn6socket12FreeAddrInfoEP8addrinfo", "pairs with GetAddrInfo (cut)", void, h_sk_FreeAi2, void *ai) { if (dm_lan_on()) { dm_lan_freeaddrinfo(ai); return; } (void)ai; }
+ HLE_FORCE("_ZN2nn6socket11GAIStrErrorENS0_7AiErrnoE", "resolver error text", const char *, h_sk_GaiStr, int e) { (void)e; return "network unavailable"; }
+ // SDK 11's overloads with plain sockaddr / int arguments (Big Brain Academy: Brain vs. Brain, through Pia)
+-HLE_FORCE("_ZN2nn6socket7ConnectEiPK8sockaddrj", "offline (cut)", int, h_sk_Connect2, int s, const void *a, unsigned n) { (void)s; (void)a; (void)n; return sk_plain_fail(); }
+-HLE_FORCE("_ZN2nn6socket6AcceptEiP8sockaddrPj", "offline (cut)", int, h_sk_Accept2, int s, void *a, unsigned *n) { (void)s; (void)a; (void)n; return sk_plain_fail(); }
+-HLE_FORCE("_ZN2nn6socket11GetSockNameEiP8sockaddrPj", "offline (cut)", int, h_sk_GetSockName2, int s, void *a, unsigned *n) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_getsockname(dm_coop_node(), s, a, n)); return sk_plain_fail(); }
+-HLE_FORCE("_ZN2nn6socket10GetSockOptEiiiPvPj", "offline (cut)", int, h_sk_GetSockOpt2, int s, int l, int o, void *v, unsigned *n) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_getsockopt(dm_coop_node(), s, l, o, v, n)); return sk_plain_fail(); }
+-HLE_FORCE("_ZN2nn6socket10SetSockOptEiiiPKvj", "offline (cut)", int, h_sk_SetSockOpt2, int s, int l, int o, const void *v, unsigned n) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_setsockopt(dm_coop_node(), s, l, o, v, n)); return sk_plain_fail(); }
+-HLE_FORCE("_ZN2nn6socket5FcntlEiiz", "offline (cut)", int, h_sk_Fcntl2, int s, int c, long a) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_fcntl(dm_coop_node(), s, c, (int)a)); return sk_plain_fail(); }
+-HLE_FORCE("_ZN2nn6socket4RecvEiPvmi", "offline (cut)", long, h_sk_Recv2, int s, void *b, unsigned long n, int f) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_recvfrom(dm_coop_node(), s, b, n, f, NULL, NULL)); return sk_plain_fail(); }
+-HLE_FORCE("_ZN2nn6socket4SendEiPKvmi", "offline (cut)", long, h_sk_Send2, int s, const void *b, unsigned long n, int f) { if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_sendto(dm_coop_node(), s, b, n, f, NULL, 0)); return sk_plain_fail(); }
++HLE_FORCE("_ZN2nn6socket7ConnectEiPK8sockaddrj", "offline (cut)", int, h_sk_Connect2, int s, const void *a, unsigned n) { if (dm_lan_fd(s)) return dm_lan_connect(s, a, n); (void)s; (void)a; (void)n; return sk_plain_fail(); }
++HLE_FORCE("_ZN2nn6socket6AcceptEiP8sockaddrPj", "offline (cut)", int, h_sk_Accept2, int s, void *a, unsigned *n) { if (dm_lan_fd(s)) return dm_lan_accept(s, a, n); (void)s; (void)a; (void)n; return sk_plain_fail(); }
++HLE_FORCE("_ZN2nn6socket11GetSockNameEiP8sockaddrPj", "offline (cut)", int, h_sk_GetSockName2, int s, void *a, unsigned *n) { if (dm_lan_fd(s)) return dm_lan_sockname(s, a, n, 0); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_getsockname(dm_coop_node(), s, a, n)); return sk_plain_fail(); }
++HLE_FORCE("_ZN2nn6socket10GetSockOptEiiiPvPj", "offline (cut)", int, h_sk_GetSockOpt2, int s, int l, int o, void *v, unsigned *n) { if (dm_lan_fd(s)) return dm_lan_getsockopt(s, l, o, v, n); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_getsockopt(dm_coop_node(), s, l, o, v, n)); return sk_plain_fail(); }
++HLE_FORCE("_ZN2nn6socket10SetSockOptEiiiPKvj", "offline (cut)", int, h_sk_SetSockOpt2, int s, int l, int o, const void *v, unsigned n) { if (dm_lan_fd(s)) return dm_lan_setsockopt(s, l, o, v, n); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_setsockopt(dm_coop_node(), s, l, o, v, n)); return sk_plain_fail(); }
++HLE_FORCE("_ZN2nn6socket5FcntlEiiz", "offline (cut)", int, h_sk_Fcntl2, int s, int c, long a) { if (dm_lan_fd(s)) return dm_lan_fcntl(s, c, a); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_fcntl(dm_coop_node(), s, c, (int)a)); return sk_plain_fail(); }
++HLE_FORCE("_ZN2nn6socket4RecvEiPvmi", "offline (cut)", long, h_sk_Recv2, int s, void *b, unsigned long n, int f) { if (dm_lan_fd(s)) return dm_lan_recvfrom(s, b, n, f, NULL, NULL); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_recvfrom(dm_coop_node(), s, b, n, f, NULL, NULL)); return sk_plain_fail(); }
++HLE_FORCE("_ZN2nn6socket4SendEiPKvmi", "offline (cut)", long, h_sk_Send2, int s, const void *b, unsigned long n, int f) { if (dm_lan_fd(s)) return dm_lan_sendto(s, b, n, f, NULL, 0); if (dm_coop_vfd(s)) return dm_coop_ret(coop_vnet_sendto(dm_coop_node(), s, b, n, f, NULL, 0)); return sk_plain_fail(); }
+ 
+ // ---------- irsensor: the Joy-Con IR camera (Big Brain Academy: Brain vs. Brain's input layer makes one per controller). The host has none: every camera is unconnected,
+ // processors cannot run and report no states. The default-config getters and MakeRect only fill the game's structs and keep running in the SDK ----------
+@@ -135,7 +143,8 @@ HLE_FORCE("_ZN2nn4nifm22GetCurrentIpConfigInfoEP7in_addrS2_S2_S2_S2_", "offline:
+ HLE_FORCE("_ZN2nn4nifm22GetCurrentIpConfigInfoEPNS_6socket6InAddrES3_S3_S3_S3_", "offline: no IP configuration (SDK 10 overload)", Result, h_nifm_IpCfg10, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d, uint32_t *e) {
+     uint32_t *p[5] = {a, b, c, d, e}; for (int i = 0; i < 5; i++) if (p[i]) *p[i] = 0; return RES_FAIL;
+ }
+-HLE_FORCE("_ZN2nn4nifm26GetCurrentPrimaryIpAddressEP7in_addr", "offline: no IP (SDK 10 overload)", Result, h_nifm_GetIp10, uint32_t *a) { if (a) *a = 0; return RES_FAIL; }
++uint32_t dm_lan_ip(void);   // PEANUTS: DM_NET=lan (hle_lan.c), the device's IPv4 (Let's Sing 2026 imports this overload)
++HLE_FORCE("_ZN2nn4nifm26GetCurrentPrimaryIpAddressEP7in_addr", "offline: no IP (SDK 10 overload; DM_NET=lan: the device's)", Result, h_nifm_GetIp10, uint32_t *a) { uint32_t ip = dm_lan_on() ? dm_lan_ip() : 0; if (a) *a = ip; return ip ? RES_OK : RES_FAIL; }
+ // SDK 21 (Star Fox): the IPv4 and IPv6 configurations at once, with their counts
+ HLE_FORCE("_ZN2nn4nifm18GetCurrentIpConfigEPNS0_10Ipv4ConfigEPiPNS0_10Ipv6ConfigES3_ii", "offline: no IP configuration (SDK 21 overload)", Result, h_nifm_IpCfg21,
+           void *v4, int *n4, void *v6, int *n6, int c4, int c6) { (void)v4; (void)v6; (void)c4; (void)c6; if (n4) *n4 = 0; if (n6) *n6 = 0; return RES_FAIL; }
+diff --git a/dm/host/hle_thread.c b/dm/host/hle_thread.c
+index 8069b1f..aaf1a56 100644
+--- a/dm/host/hle_thread.c
++++ b/dm/host/hle_thread.c
+@@ -207,6 +207,9 @@ void dm_thread_service_request(void) {
+ // Called with the HLE's condition mutex held: the waiter cannot miss a signal
+ // between publishing its blocked state and pthread_cond_wait releasing that
+ // mutex. On return it is runnable before it goes back to guest code.
++// PEANUTS: whether the game asked to pause the calling thread (SetThreadActivity, IL2CPP's collector): a host wait that is not an SVC returns to game code at
++// once then, where the pause signal can stop it (hle_lan.c's socket waits)
++int dm_thread_pause_requested(void) { thr_t *t = pthread_getspecific(g_keythr); return t && atomic_load(&t->pause_req); }
+ void dm_thread_native_wait(int entering) {
+     thr_t *t = pthread_getspecific(g_keythr);
+     if (!t) return;
+diff --git a/dm/host/tests/Makefile b/dm/host/tests/Makefile
+index 2f0cd8b..2d1a9e3 100644
+--- a/dm/host/tests/Makefile
++++ b/dm/host/tests/Makefile
+@@ -16,7 +16,7 @@ GAME_H = ../gen/$(GAME)/game_profile.h
+ # reference to an undefined symbol only when it is named as allowed to stay undefined
+ WEAK_HOST = -Wl,-U,_vka_swap_rb
+ 
+-run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture $(B)/t_oe $(B)/t_fs $(B)/t_fs_commit_list $(B)/t_thread_leak $(B)/t_fs_case $(B)/t_audio $(B)/t_output_stream $(B)/t_opus_hw $(B)/t_audio_spsc $(B)/t_audin $(B)/t_swkbd $(B)/t_altstack $(B)/t_condvar $(B)/t_condvar_old $(B)/t_pollwait $(B)/t_pctl $(B)/t_sf $(B)/t_time $(B)/t_shared_font $(B)/t_vorbis $(B)/t_vorbis_divides $(B)/t_hid $(B)/t_haptics $(B)/t_haptics_apple $(B)/t_cheats $(B)/t_pad_hid
++run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture $(B)/t_oe $(B)/t_fs $(B)/t_fs_commit_list $(B)/t_thread_leak $(B)/t_fs_case $(B)/t_audio $(B)/t_output_stream $(B)/t_opus_hw $(B)/t_audio_spsc $(B)/t_audin $(B)/t_lan $(B)/t_swkbd $(B)/t_altstack $(B)/t_condvar $(B)/t_condvar_old $(B)/t_pollwait $(B)/t_pctl $(B)/t_sf $(B)/t_time $(B)/t_shared_font $(B)/t_vorbis $(B)/t_vorbis_divides $(B)/t_hid $(B)/t_haptics $(B)/t_haptics_apple $(B)/t_cheats $(B)/t_pad_hid
+ 	$(B)/t_language
+ 	$(B)/t_heap_size
+ 	$(B)/t_touch
+@@ -33,6 +33,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture
+ 	$(B)/t_opus_hw
+ 	$(B)/t_audio_spsc
+ 	$(B)/t_audin
++	$(B)/t_lan
+ 	$(B)/t_audio_stats
+ 	$(B)/t_fpslock
+ 	$(B)/t_uecvar # PEANUTS: t_oot_wide, t_dkb_wide, t_mkw_wide, t_mtf_size and t_pkp_aspect (Switch 2 games' gates) removed: Switch 1 only
+@@ -137,6 +138,10 @@ $(B)/t_audren_layout: t_audren_layout.c ../hle_audren.c ../hle.h ../dm.h $(GAME_
+ 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_audren_layout.c
+ # PEANUTS: the Android output path of hle_audio.c built for Linux: the NDK and arm64 headers are stand-ins in stub_aaudio/, GAME only picks a profile header
+ run: $(B)/t_audio_feed
++# PEANUTS: the game's sockets as the host's, DM_NET=lan (hle_lan.c): FreeBSD layouts and numbers on the game's side, UDP / TCP on loopback
++$(B)/t_lan: t_lan.c ../hle_lan.c ../hle.h ../dm.h $(GAME_H) | $(B)
++	$(CLANG) -O1 -g -Wall -Wno-unused-function -D__ANDROID__ -D__aarch64__ -Istub_aaudio -I.. $(GINC) -o $@ t_lan.c -lpthread
++
+ # The virtual microphones (hle_audin.c) on Linux with the stubbed AAudio: plug delay, a test tone through the game's buffers, the AAudio input path
+ $(B)/t_audin: t_audin.c ../hle_audin.c ../hle.h ../dm.h stub_aaudio/aaudio/AAudio.h $(GAME_H) | $(B)
+ 	$(CLANG) -O1 -g -Wall -Wno-unused-function -D__ANDROID__ -D__aarch64__ -Istub_aaudio -I.. $(GINC) -o $@ t_audin.c -lpthread -lm
+diff --git a/dm/host/tests/t_lan.c b/dm/host/tests/t_lan.c
+new file mode 100644
+index 0000000..60fdcb8
+--- /dev/null
++++ b/dm/host/tests/t_lan.c
+@@ -0,0 +1,105 @@
++// hle_lan.c on Linux: the game's sockets as the host's (DM_NET=lan), with Horizon's FreeBSD numbers and layouts on the game's side.
++// 1. UDP as LiteNetLib uses it: socket, bind to 127.0.0.1:0, getsockname, sendto from a second socket, FIONREAD counts the queued datagrams, recvfrom gives the sender
++//    in FreeBSD's sockaddr, a nonblocking recvfrom with nothing queued fails with EAGAIN as 35, poll reports POLLIN.
++// 2. TCP as the mod's room client: listen / accept / connect (blocking connect and accept wait), send / recv, SO_ERROR, shutdown, close.
++// 3. Options, fcntl O_NONBLOCK (4), timeouts, this device's IPv4, getifaddrs / getaddrinfo / gethostbyname in FreeBSD's layouts.
++#include <arpa/inet.h>
++#include <assert.h>
++#include <pthread.h>
++#include <stdio.h>
++#include "../hle.h"
++#include "../hle_lan.c"
++
++static int g_err;
++void dm_sk_seterr(int e) { g_err = e; }
++static int g_errno_guest;
++static int *errno_loc(void) { return &g_errno_guest; }
++void *guest_sym(const char *n) { return !strcmp(n, "__errno_location") ? (void *)errno_loc : NULL; }
++void dm_thread_native_wait(int entering) { (void)entering; }
++int dm_thread_pause_requested(void) { return 0; }
++uint64_t dm_thread_id_self(void) { return 1; }
++void dm_guest_sleep_ns(int64_t ns) { struct timespec t = {ns / 1000000000, ns % 1000000000}; nanosleep(&t, NULL); }
++
++static void bsd_addr(uint8_t a[16], const char *ip, uint16_t port) { memset(a, 0, 16); a[0] = 16; a[1] = 2; uint16_t p = htons(port); memcpy(a + 2, &p, 2); inet_pton(AF_INET, ip, a + 4); }
++static uint16_t bsd_port(const uint8_t a[16]) { uint16_t p; memcpy(&p, a + 2, 2); return ntohs(p); }
++
++// the game's C library retries a call that came back with EINTR (hle_lan.c returns to the game every 100 ms)
++static long r_recv(int fd, void *b, unsigned long n, int f, void *a, unsigned *al) { long r; while ((r = dm_lan_recvfrom(fd, b, n, f, a, al)) == -1 && g_err == 4) {} return r; }
++static int r_accept(int fd, void *a, unsigned *n) { int r; while ((r = dm_lan_accept(fd, a, n)) == -1 && g_err == 4) {} return r; }
++static int g_srv;
++static void *accept_thread(void *arg) { (void)arg; uint8_t a[16]; unsigned al = 16; int c = r_accept(g_srv, a, &al); assert(c >= LAN_FD_BASE); assert(a[1] == 2);
++    char buf[16]; long r = r_recv(c, buf, sizeof buf, 0x40 /* MSG_WAITALL */, NULL, NULL); assert(r == 5 && !memcmp(buf, "hello", 5));
++    assert(dm_lan_sendto(c, "world\n", 6, 0, NULL, 0) == 6); dm_lan_close(c); return NULL; }
++
++int main(void) {
++    setenv("DM_NET", "lan", 1);
++    assert(dm_lan_on() == 1);
++
++    // 1. UDP
++    int u = dm_lan_socket(2, 2, 17), v = dm_lan_socket(2, 2 | 0x20000000, 0);
++    assert(u >= LAN_FD_BASE && v >= LAN_FD_BASE && u != v && dm_lan_fd(u) && !dm_lan_fd(3));
++    uint8_t a[16], b[16]; bsd_addr(a, "127.0.0.1", 0);
++    assert(dm_lan_bind(u, a, 16) == 0);
++    unsigned al = 16; assert(dm_lan_sockname(u, b, &al, 0) == 0 && al == 16 && b[0] == 16 && b[1] == 2 && bsd_port(b) != 0);
++    char buf[64]; assert(dm_lan_recvfrom(v, buf, sizeof buf, 0, NULL, NULL) == -1 && g_err == 35);   // v is nonblocking and has nothing
++    assert(dm_lan_recvfrom(u, buf, sizeof buf, 0x80, NULL, NULL) == -1 && g_err == 35 && g_errno_guest == EAGAIN);   // MSG_DONTWAIT, nothing queued
++    assert(dm_lan_sendto(v, "\x3b\x01\x00x", 4, 0, b, 16) == 4);
++    assert(dm_lan_sendto(v, "abcdef", 6, 0, b, 16) == 6);
++    lan_pollfd p[2] = {{u, 1, 0}, {999, 1, 0}};
++    assert(dm_lan_poll(p, 2, 1000, NULL) == 1 && (p[0].revents & 1) && p[1].revents == 0);
++    int avail = 0; assert(dm_lan_ioctl(u, 0x4004667f, &avail) == 0 && avail >= 4);
++    uint8_t from[16]; unsigned fl = 16;
++    assert(dm_lan_recvfrom(u, buf, sizeof buf, 0, from, &fl) == 4 && fl == 16 && from[1] == 2 && !memcmp(buf, "\x3b\x01\x00x", 4));
++    uint8_t vb[16]; al = 16; dm_lan_sockname(v, vb, &al, 0); assert(bsd_port(from) == bsd_port(vb));
++    assert(dm_lan_recvfrom(u, buf, sizeof buf, 0, NULL, NULL) == 6);
++    assert(dm_lan_fcntl(v, 3, 0) == 4 && dm_lan_fcntl(u, 3, 0) == 0);
++    assert(dm_lan_fcntl(u, 4, 4) == 0 && dm_lan_fcntl(u, 3, 0) == 4);
++    assert(dm_lan_recvfrom(u, buf, sizeof buf, 0, NULL, NULL) == -1 && g_err == 35);
++    assert(dm_lan_fcntl(u, 4, 0) == 0);
++    int64_t tv[2] = {0, 200000}; assert(dm_lan_setsockopt(u, 0xffff, 0x1006, tv, 16) == 0);   // SO_RCVTIMEO 200 ms
++    int64_t t0 = mono_ms(); assert(r_recv(u, buf, sizeof buf, 0, NULL, NULL) == -1 && g_err == 35 && mono_ms() - t0 >= 150);
++    t0 = mono_ms(); assert(dm_lan_fcntl(u, 4, 0) == 0); int64_t tv0[2] = {0, 0}; dm_lan_setsockopt(u, 0xffff, 0x1006, tv0, 16);
++    assert(dm_lan_recvfrom(u, buf, sizeof buf, 0, NULL, NULL) == -1 && g_err == 4 && mono_ms() - t0 < 300);   // blocking, nothing: back to the game within 100 ms
++    int one = 1; assert(dm_lan_setsockopt(u, 0xffff, 0x20, &one, 4) == 0);   // SO_BROADCAST
++    int rb = 0; unsigned rl = 4; assert(dm_lan_getsockopt(u, 0xffff, 0x1002, &rb, &rl) == 0 && rb > 0);   // SO_RCVBUF
++    assert(dm_lan_setsockopt(u, 0xffff, 0x9999, &one, 4) == 0);   // unknown: ignored
++    assert(dm_lan_close(u) == 0 && dm_lan_close(v) == 0 && !dm_lan_fd(u));
++    assert(dm_lan_close(u) == -1 && g_err == 9);
++
++    // 2. TCP
++    g_srv = dm_lan_socket(2, 1, 6); bsd_addr(a, "127.0.0.1", 0);
++    assert(dm_lan_bind(g_srv, a, 16) == 0 && dm_lan_listen(g_srv, 4) == 0);
++    al = 16; dm_lan_sockname(g_srv, b, &al, 0);
++    pthread_t th; pthread_create(&th, NULL, accept_thread, NULL);
++    int c = dm_lan_socket(2, 1, 0);
++    assert(dm_lan_connect(c, b, 16) == 0);
++    int nd = 1; assert(dm_lan_setsockopt(c, 6, 1, &nd, 4) == 0);   // TCP_NODELAY
++    int se = -1; unsigned sl = 4; assert(dm_lan_getsockopt(c, 0xffff, 0x1007, &se, &sl) == 0 && se == 0);
++    assert(dm_lan_sendto(c, "hello", 5, 0, NULL, 0) == 5);
++    long got = 0; while (got < 6) { long r = r_recv(c, buf + got, 6 - got, 0, NULL, NULL); assert(r > 0); got += r; }
++    assert(!memcmp(buf, "world\n", 6));
++    pthread_join(th, NULL);
++    assert(r_recv(c, buf, 6, 0, NULL, NULL) == 0);   // the peer closed
++    assert(dm_lan_shutdown(c, 2) == 0 || g_err == 57);
++    dm_lan_close(c); dm_lan_close(g_srv);
++    int nb = dm_lan_socket(2, 1 | 0x20000000, 0); bsd_addr(a, "127.0.0.1", 1);   // nothing listens on port 1: refused, or in progress for a nonblocking socket
++    int r = dm_lan_connect(nb, a, 16); assert(r == -1 && (g_err == 36 || g_err == 61)); dm_lan_close(nb);
++    assert(dm_lan_socket(10, 2, 0) == -1 && g_err == 47);   // IPv6: EAFNOSUPPORT
++
++    // 3. addresses
++    uint32_t ip = dm_lan_ip(); char ips[32]; inet_ntop(AF_INET, &ip, ips, sizeof ips);
++    void *ifa = NULL; assert(dm_lan_getifaddrs(&ifa) == 0 && ifa);
++    bsd_ifaddrs *i0 = ifa; assert(!strcmp(i0->name, "lo0") && ((uint8_t *)i0->addr)[1] == 2 && ((uint8_t *)i0->addr)[4] == 127);
++    if (ip) { assert(i0->next && ((uint8_t *)i0->next->addr)[1] == 2 && !memcmp((uint8_t *)i0->next->addr + 4, &ip, 4)); }
++    dm_lan_freeifaddrs(ifa);
++    void *ai = NULL; bsd_addrinfo hint = {0, 2, 2, 0, 0, NULL, NULL, NULL};
++    assert(dm_lan_getaddrinfo("127.0.0.1", "47900", &hint, &ai) == 0 && ai);
++    bsd_addrinfo *e = ai; assert(e->family == 2 && e->addrlen == 16 && bsd_port(e->addr) == 47900 && ((uint8_t *)e->addr)[4] == 127);
++    dm_lan_freeaddrinfo(ai);
++    struct { char *name; char **aliases; int type, len; char **list; } *he = dm_lan_gethostbyname("127.0.0.1");
++    assert(he && he->type == 2 && he->len == 4 && he->list[0] && (uint8_t)he->list[0][0] == 127);
++    int64_t tn = mono_ms(); assert(!dm_lan_gethostbyname("example.com") && mono_ms() - tn < 50);   // names: no lookup, at once
++    assert(dm_lan_getaddrinfo("example.com", "443", &hint, &ai) != 0 && mono_ms() - tn < 100);
++    printf("t_lan: ok (UDP with FIONREAD and the sender's address, TCP connect/accept/send/recv, options, timeouts, nonblocking; this device %s)\n", ip ? ips : "without IPv4");
++    return 0;
++}
+diff --git a/docs/env_switches.tsv b/docs/env_switches.tsv
+index 75cfa40..e594846 100644
+--- a/docs/env_switches.tsv
++++ b/docs/env_switches.tsv
+@@ -43,6 +43,8 @@ DM_CHEATS_ON	switch	Comma-separated cheat names turned on at launch, besides the
+ DM_CHEATS_WINDOW	switch	`1` opens the Mac Cheats panel beside the game from the start
+ DM_CODEC_STATS	diagnostic	`1` (off by default): an nn::codec video decoder logs one line every 5 s of a stream: the decode time a packet (on its decode thread, or the game's submitting thread with `DM_CODEC_THREAD=0`), how evenly the game takes pictures and how many gaps passed 1.5 times the median, the game's reads that found no picture yet, the pictures waiting for a released buffer and the packets refused (`hle_codec_video.c` `cv_stat_*`)
+ DM_CODEC_THREAD	switch	`0` (restart; on by default) an nn::codec video decoder decodes its packets on the game's submitting thread, as before, instead of a thread of its own (`hle_codec_video.c` `cv_worker`): on the submitting thread a slow decode held the movie player, whose pictures already decoded then waited (Ocarina of Time's AV1 opening on a phone: gaps of 241-395 ms)
++DM_NET	switch	`lan` (at start; unset, empty, `off` or `0`: off, the default) gives the game the device's own sockets: bsd socket calls (nn::socket, nnsocket* and the C names) go to Android's sockets with Horizon's FreeBSD numbers and layouts converted, and nifm reports the Wi-Fi as available with its IPv4 (`hle_lan.c`). For a game that plays over the home network (Let's Sing 2026: its phone microphones and the rooms of its mod). Unset, every socket call keeps its offline answer
++DM_SDMC	switch	A folder (at start; default <work>/run/platform/sdmc, created when mounted) that stands in for the SD card: nn::fs::MountSdCard and MountSdCardForDebug mount it (`hle_fs.c`), so a code mod's settings on sd: are read from there (Let's Sing's mod: letssing/duo.ini)
+ DM_COOP	switch	`auto[:<port>]`, `join:<IPv4>[:<port>]` or `host:<port>` (at start; unset, empty, `off` or `0`: off, the default) turns on local wireless over IP: nn::ldn and the game's datagram sockets go to the portable co-op module (`hle_coop.c`, built in when `NX_COOP_VENDOR_DIR` holds it), and nn::pctl allows communication. Unset, every hook keeps its offline answer and logs nothing. The module reads the rest itself: `DM_UID`, `DM_COOP_INTERNET`, `DM_COOP_ROOM`, `DM_COOP_RELAY`. The module's diagnostic output can contain addresses and room codes; redact logs before sharing
+ DM_COOP_INTERNET	switch	`1` (at start; unset or `0`: off) lets the optional co-op module connect beyond LAN addresses, including a Tailscale address. Requires `DM_COOP`; a joining player must also set `DM_COOP_ROOM`. Links authenticate with the room code but traffic is not encrypted by this module
+ DM_COOP_ROOM	switch	The host's 16-symbol room code for `DM_COOP_INTERNET=1`, with optional spaces or hyphens. Required when joining; ignored with internet mode off. The dependency may include it in diagnostics: redact before sharing logs

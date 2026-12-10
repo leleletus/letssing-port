@@ -1,0 +1,947 @@
+diff --git a/src/audio_core/CMakeLists.txt b/src/audio_core/CMakeLists.txt
+index 73b515b..163fb10 100644
+--- a/src/audio_core/CMakeLists.txt
++++ b/src/audio_core/CMakeLists.txt
+@@ -44,6 +44,8 @@ add_library(audio_core STATIC
+     in/audio_in.h
+     in/audio_in_system.cpp
+     in/audio_in_system.h
++    in/host_mics.cpp
++    in/host_mics.h
+     opus/hardware_opus.cpp
+     opus/hardware_opus.h
+     opus/batch_decoder.cpp
+diff --git a/src/audio_core/audio_core.cpp b/src/audio_core/audio_core.cpp
+index 4ef54c9..76bfcaa 100644
+--- a/src/audio_core/audio_core.cpp
++++ b/src/audio_core/audio_core.cpp
+@@ -4,6 +4,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include "audio_core/audio_core.h"
++#include "audio_core/in/host_mics.h"
+ #include "audio_core/sink/sink_details.h"
+ #include "common/settings.h"
+ #include "core/core.h"
+@@ -27,7 +28,14 @@ void AudioCore::CreateSinks() {
+     const auto& audio_input_device_id{Settings::values.audio_input_device_id};
+ 
+     output_sink = Sink::CreateSinkFromID(sink_id.GetValue(), audio_output_device_id.GetValue());
+-    input_sink = Sink::CreateSinkFromID(sink_id.GetValue(), audio_input_device_id.GetValue());
++    auto input_sink_id = sink_id.GetValue();
++#ifdef HAVE_SDL3
++    if (AudioIn::HostMicsEnabled()) {
++        // EDEN_MICS picks host inputs by name, which the SDL3 backend implements.
++        input_sink_id = Settings::AudioEngine::Sdl3;
++    }
++#endif
++    input_sink = Sink::CreateSinkFromID(input_sink_id, audio_input_device_id.GetValue());
+     input_sink->SetDeviceVolume(Settings::values.microphone_volume.GetValue() / 100.0f);
+ }
+ 
+diff --git a/src/audio_core/audio_in_manager.cpp b/src/audio_core/audio_in_manager.cpp
+index 66d48bc..f5c04d0 100644
+--- a/src/audio_core/audio_in_manager.cpp
++++ b/src/audio_core/audio_in_manager.cpp
+@@ -7,11 +7,15 @@
+ #include "audio_core/audio_in_manager.h"
+ #include "audio_core/audio_manager.h"
+ #include "audio_core/in/audio_in.h"
++#include "audio_core/in/host_mics.h"
+ #include "audio_core/sink/sink_details.h"
+ #include "common/settings.h"
+ #include "core/core.h"
+ #include "core/hle/service/audio/errors.h"
+ 
++#include <chrono>
++#include <cstdlib>
++
+ namespace AudioCore::AudioIn {
+ 
+ Manager::Manager(Core::System& system_) : system{system_} {
+@@ -86,12 +90,87 @@ u32 Manager::GetDeviceNames(std::span<Renderer::AudioDevice::AudioDeviceName> na
+ 
+     LinkToManager();
+ 
++    // A console lists a USB microphone only once it is plugged in, and some games (FMOD's
++    // RECORDLISTCHANGED, e.g. Let's Sing) create their microphones only when the number of
++    // devices changes. List none for EDEN_AUDIN_PLUG_DELAY seconds after the first query
++    // (default 5, 0 = from the start), then the host inputs, as if just plugged in.
++    static const double plug_delay = [] {
++        const char* env = std::getenv("EDEN_AUDIN_PLUG_DELAY");
++        return env ? std::atof(env) : 5.0;
++    }();
++    static const auto first_query = std::chrono::steady_clock::now();
++    const std::chrono::duration<double> since_first = std::chrono::steady_clock::now() - first_query;
++    static u32 last_count = ~0u;
++    const auto report = [&](u32 count) {
++        if (count != last_count) {
++            LOG_INFO(Service_Audio, "ListAudioIns: {} microphone(s) after {:.1f} s", count,
++                     since_first.count());
++            last_count = count;
++        }
++        return count;
++    };
++    if (since_first.count() < plug_delay) {
++        return report(0);
++    }
++
++    if (HostMicsEnabled()) {
++        // The host inputs are scanned twice a second. When they change, the guest sees no
++        // microphone for a moment and then the new list, as a console sees a USB microphone
++        // unplugged and plugged in: a game that only reacts to a new count (built-in -> one
++        // USB microphone is still one) recreates its microphones either way.
++        using Clock = std::chrono::steady_clock;
++        static std::vector<HostMic> current, pending;
++        static Clock::time_point last_scan{}, replug_until{};
++        static bool scanned = false, has_pending = false;
++        const auto now = Clock::now();
++        static u64 queries = 0;
++        static Clock::time_point last_status{};
++        queries++;
++        if (now - last_status > std::chrono::seconds(30)) {
++            LOG_INFO(Service_Audio, "ListAudioIns: {} queries so far, {} host input(s)", queries,
++                     Sink::GetDeviceListForSink(Settings::AudioEngine::Sdl3, true).size());
++            last_status = now;
++        }
++        if (!scanned || now - last_scan > std::chrono::milliseconds(500)) {
++            auto mics = ScanHostMics(Sink::GetDeviceListForSink(Settings::AudioEngine::Sdl3, true));
++            if (!scanned) {
++                current = std::move(mics);
++                SetListedHostMics(current);
++            } else if (mics != (has_pending ? pending : current)) {
++                LOG_INFO(Service_Audio, "Host microphones changed: {} -> {}", current.size(),
++                         mics.size());
++                pending = std::move(mics);
++                has_pending = true;
++                current.clear();
++                replug_until = now + std::chrono::seconds(2);
++            }
++            scanned = true;
++            last_scan = now;
++        }
++        if (has_pending && now >= replug_until) {
++            current = std::move(pending);
++            pending.clear();
++            has_pending = false;
++            SetListedHostMics(current);
++            for (const auto& mic : current) {
++                LOG_INFO(Service_Audio, "{}: host input '{}' #{} channel {}", mic.guest_name,
++                         mic.device.empty() ? "(default)" : mic.device, mic.occurrence,
++                         mic.channel);
++            }
++        }
++        const auto count = std::min(current.size(), names.size());
++        for (size_t i = 0; i < count; i++) {
++            names[i] = Renderer::AudioDevice::AudioDeviceName(current[i].guest_name);
++        }
++        return report(static_cast<u32>(count));
++    }
++
+     auto input_devices{Sink::GetDeviceListForSink(Settings::values.sink_id.GetValue(), true)};
+     if (!input_devices.empty() && !names.empty()) {
+         names[0] = Renderer::AudioDevice::AudioDeviceName("Uac");
+-        return 1;
++        return report(1);
+     }
+-    return 0;
++    return report(0);
+ }
+ 
+ } // namespace AudioCore::AudioIn
+diff --git a/src/audio_core/in/audio_in_system.cpp b/src/audio_core/in/audio_in_system.cpp
+index cdeb80a..6a4c451 100644
+--- a/src/audio_core/in/audio_in_system.cpp
++++ b/src/audio_core/in/audio_in_system.cpp
+@@ -8,6 +8,7 @@
+ #include "audio_core/audio_event.h"
+ #include "audio_core/audio_manager.h"
+ #include "audio_core/in/audio_in_system.h"
++#include "audio_core/in/host_mics.h"
+ #include "common/logging.h"
+ #include "core/core.h"
+ #include "core/core_timing.h"
+@@ -48,7 +49,8 @@ std::string_view System::GetDefaultUacDeviceName() {
+ Result System::IsConfigValid(const std::string_view device_name,
+                              const AudioInParameter& in_params) {
+     if ((device_name.size() > 0) &&
+-        (device_name != GetDefaultDeviceName() && device_name != GetDefaultUacDeviceName())) {
++        (device_name != GetDefaultDeviceName() && device_name != GetDefaultUacDeviceName() &&
++         !FindHostMic(device_name))) {
+         return Service::Audio::ResultNotFound;
+     }
+ 
+@@ -78,7 +80,7 @@ Result System::Initialize(std::string device_name, const AudioInParameter& in_pa
+     sample_format = SampleFormat::PcmInt16;
+     channel_count = in_params.channel_count <= 2 ? 2 : 6;
+     volume = 1.0f;
+-    is_uac = name == "Uac";
++    is_uac = name == "Uac" || FindHostMic(name).has_value();
+     return ResultSuccess;
+ }
+ 
+diff --git a/src/audio_core/in/host_mics.cpp b/src/audio_core/in/host_mics.cpp
+new file mode 100644
+index 0000000..76ad435
+--- /dev/null
++++ b/src/audio_core/in/host_mics.cpp
+@@ -0,0 +1,152 @@
++// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include <algorithm>
++#include <cctype>
++#include <cstdlib>
++#include <mutex>
++
++#include "audio_core/in/host_mics.h"
++
++namespace AudioCore::AudioIn {
++
++namespace {
++
++constexpr size_t MaxHostMics = 4;
++
++struct Spec {
++    std::string device;
++    int occurrence{1};
++    int channel{-1};
++};
++
++const char* MicsEnv() {
++    const char* env = std::getenv("EDEN_MICS");
++    return env != nullptr && *env != '\0' ? env : nullptr;
++}
++
++bool IsAuto() {
++    const char* env = MicsEnv();
++    return env != nullptr && std::string_view{env} == "auto";
++}
++
++/// The entries of a manual EDEN_MICS list.
++const std::vector<Spec>& ManualSpecs() {
++    static const std::vector<Spec> specs = [] {
++        std::vector<Spec> out;
++        std::string_view all{MicsEnv() != nullptr && !IsAuto() ? MicsEnv() : ""};
++        while (!all.empty()) {
++            const auto end = std::min(all.find(';'), all.size());
++            std::string entry{all.substr(0, end)};
++            all.remove_prefix(std::min(end + 1, all.size()));
++            if (entry.empty()) {
++                continue;
++            }
++            Spec spec;
++            if (entry.size() >= 2 && entry[entry.size() - 2] == ':') {
++                const char c = static_cast<char>(std::toupper(entry.back()));
++                spec.channel = c == 'L' ? 0 : c == 'R' ? 1 : -1;
++                entry.resize(entry.size() - 2);
++            }
++            if (const auto at = entry.rfind('@'); at != std::string::npos) {
++                spec.occurrence = std::max(1, std::atoi(entry.c_str() + at + 1));
++                entry.resize(at);
++            }
++            spec.device = std::move(entry);
++            out.push_back(std::move(spec));
++        }
++        return out;
++    }();
++    return specs;
++}
++
++/// How many of `inputs` match `wanted`.
++int CountMatching(const std::vector<std::string>& inputs, std::string_view wanted) {
++    return static_cast<int>(std::ranges::count_if(
++        inputs, [&](const std::string& input) { return HostNameMatches(input, wanted); }));
++}
++
++std::mutex listed_mutex;
++std::vector<HostMic> listed;
++
++} // Anonymous namespace
++
++bool HostMicsEnabled() {
++    return MicsEnv() != nullptr;
++}
++
++std::vector<HostMic> ScanHostMics(const std::vector<std::string>& inputs) {
++    std::vector<Spec> specs;
++    if (IsAuto()) {
++        // Inputs with the same name are told apart by their order (two identical adapters).
++        std::vector<Spec> phones;
++        for (size_t i = 0; i < inputs.size(); i++) {
++            const auto& name = inputs[i];
++            const int occurrence = static_cast<int>(
++                std::count(inputs.begin(), inputs.begin() + static_cast<long>(i), name) + 1);
++            if (HostNameMatches(name, "letssingmic")) {
++                // Phones of the LetsSing Mic app (lsmic_host.py): always one more microphone.
++                phones.push_back({name, occurrence, -1});
++            } else if (HostNameMatches(name, "singstar")) {
++                specs.push_back({name, occurrence, 0});
++                specs.push_back({name, occurrence, 1});
++            } else if (HostNameMatches(name, "usb")) {
++                specs.push_back({name, occurrence, -1});
++            }
++        }
++        // USB microphones replace the built-in one; phones join whichever is there.
++        if (specs.empty() && !inputs.empty()) {
++            specs.push_back({});
++        }
++        specs.insert(specs.end(), phones.begin(), phones.end());
++    } else {
++        for (const auto& spec : ManualSpecs()) {
++            if (spec.device.empty() ? !inputs.empty()
++                                    : CountMatching(inputs, spec.device) >= spec.occurrence) {
++                specs.push_back(spec);
++            }
++        }
++    }
++
++    std::vector<HostMic> mics;
++    for (auto& spec : specs) {
++        if (mics.size() == MaxHostMics) {
++            break;
++        }
++        mics.push_back({
++            .guest_name = mics.empty() ? "Uac" : "Uac" + std::to_string(mics.size() + 1),
++            .device = std::move(spec.device),
++            .occurrence = spec.occurrence,
++            .channel = spec.channel,
++        });
++    }
++    return mics;
++}
++
++void SetListedHostMics(std::vector<HostMic> mics) {
++    std::scoped_lock l{listed_mutex};
++    listed = std::move(mics);
++}
++
++std::optional<HostMic> FindHostMic(std::string_view guest_name) {
++    std::scoped_lock l{listed_mutex};
++    for (const auto& mic : listed) {
++        if (mic.guest_name == guest_name) {
++            return mic;
++        }
++    }
++    return std::nullopt;
++}
++
++bool HostNameMatches(std::string_view host_name, std::string_view wanted) {
++    if (wanted.empty()) {
++        return true;
++    }
++    return std::search(host_name.begin(), host_name.end(), wanted.begin(), wanted.end(),
++                       [](char a, char b) {
++                           return std::tolower(static_cast<unsigned char>(a)) ==
++                                  std::tolower(static_cast<unsigned char>(b));
++                       }) != host_name.end();
++}
++
++} // namespace AudioCore::AudioIn
+diff --git a/src/audio_core/in/host_mics.h b/src/audio_core/in/host_mics.h
+new file mode 100644
+index 0000000..e4e65cf
+--- /dev/null
++++ b/src/audio_core/in/host_mics.h
+@@ -0,0 +1,47 @@
++// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#pragma once
++
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "common/common_types.h"
++
++namespace AudioCore::AudioIn {
++
++/// One guest microphone backed by a host capture device.
++struct HostMic {
++    std::string guest_name; ///< "Uac", "Uac2", ... as listed to the guest
++    std::string device;     ///< substring of the host input's name, empty = the default input
++    int occurrence{1};      ///< which input among those matching `device` (1 = first)
++    int channel{-1};        ///< -1 = both channels, 0 = left only, 1 = right only
++
++    bool operator==(const HostMic&) const = default;
++};
++
++/**
++ * EDEN_MICS turns on host microphones for audin (unset: one "Uac" device, as before).
++ *  - "auto": every USB microphone, and every phone of the LetsSing Mic app ("LetsSingMic" inputs),
++ *    is a guest microphone as it comes and goes; a SingStar adapter is two (its left and right
++ *    inputs). With none, the default input is the only one.
++ *  - a list separated by ';', each "<device>[@<n>][:L|:R]": <device> is part of the host input's
++ *    name (case-insensitive), @<n> the n-th input with that name, :L / :R one channel of it.
++ *    Inputs that are not plugged in are left out.
++ * At most four, the most a game's player selection has.
++ */
++bool HostMicsEnabled();
++
++/// The guest microphones for the host inputs present now (`inputs`, in the host's order).
++std::vector<HostMic> ScanHostMics(const std::vector<std::string>& inputs);
++
++/// The list last given to the guest, which sessions open by guest device name.
++void SetListedHostMics(std::vector<HostMic> mics);
++std::optional<HostMic> FindHostMic(std::string_view guest_name);
++
++/// Case-insensitive substring match used to pick host inputs by name.
++bool HostNameMatches(std::string_view host_name, std::string_view wanted);
++
++} // namespace AudioCore::AudioIn
+diff --git a/src/audio_core/sink/sdl3_sink.cpp b/src/audio_core/sink/sdl3_sink.cpp
+index f8784ad..ed7e5df 100644
+--- a/src/audio_core/sink/sdl3_sink.cpp
++++ b/src/audio_core/sink/sdl3_sink.cpp
+@@ -9,6 +9,7 @@
+ #include <SDL3/SDL.h>
+ 
+ #include "audio_core/common/common.h"
++#include "audio_core/in/host_mics.h"
+ #include "audio_core/sink/sdl3_sink.h"
+ #include "audio_core/sink/sink_stream.h"
+ #include "common/logging.h"
+@@ -63,6 +64,23 @@ SDL_AudioDeviceID FindAudioDeviceByName(const std::string& device_name, bool cap
+     SDL_free(devices);
+     return selected;
+ }
++
++/// The n-th recording device whose name contains `wanted` (EDEN_MICS), or 0 if there is none.
++SDL_AudioDeviceID FindRecordingDevice(const std::string& wanted, int occurrence) {
++    int device_count = 0;
++    SDL_AudioDeviceID* devices = SDL_GetAudioRecordingDevices(&device_count);
++    SDL_AudioDeviceID selected = 0;
++    for (int i = 0; devices != nullptr && i < device_count; ++i) {
++        const char* current_name = SDL_GetAudioDeviceName(devices[i]);
++        if (current_name != nullptr && AudioIn::HostNameMatches(current_name, wanted) &&
++            --occurrence == 0) {
++            selected = devices[i];
++            break;
++        }
++    }
++    SDL_free(devices);
++    return selected;
++}
+ } // Anonymous namespace
+ 
+ /**
+@@ -82,8 +100,10 @@ public:
+      * @param event            - Event used only for audio renderer, signalled on buffer consume.
+      */
+     SDLSinkStream(u32 device_channels_, u32 system_channels_, const std::string& output_device,
+-                  const std::string& input_device, StreamType type_, Core::System& system_)
+-        : SinkStream{system_, type_} {
++                  const std::string& input_device, StreamType type_, Core::System& system_,
++                  SDL_AudioDeviceID forced_device = 0, int capture_channel_ = -1,
++                  bool missing_input = false)
++        : SinkStream{system_, type_}, capture_channel{capture_channel_} {
+         system_channels = system_channels_;
+         device_channels = device_channels_;
+ 
+@@ -100,10 +120,14 @@ public:
+         }
+ 
+         const SDL_AudioDeviceID audio_device =
+-            device_name.empty() ? (capture ? SDL_AUDIO_DEVICE_DEFAULT_RECORDING
+-                                           : SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK)
+-                                : FindAudioDeviceByName(device_name, capture);
++            forced_device != 0 ? forced_device
++            : device_name.empty() ? (capture ? SDL_AUDIO_DEVICE_DEFAULT_RECORDING
++                                             : SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK)
++                                  : FindAudioDeviceByName(device_name, capture);
+ 
++        if (missing_input) {
++            return;
++        }
+         stream = SDL_OpenAudioDeviceStream(audio_device, &spec, &SDLSinkStream::DataCallback,
+                                            this);
+ 
+@@ -213,6 +237,12 @@ private:
+             if (bytes_read <= 0) {
+                 return;
+             }
++            if (impl->capture_channel >= 0 && num_channels == 2) {
++                // One channel of a two-microphone adapter: that singer on both channels.
++                for (std::size_t i = 0; i + 1 < input.size(); i += 2) {
++                    input[i] = input[i + 1 - impl->capture_channel] = input[i + impl->capture_channel];
++                }
++            }
+ 
+             const std::size_t num_frames =
+                 static_cast<std::size_t>(bytes_read) / sizeof(s16) / frame_size;
+@@ -236,6 +266,8 @@ private:
+ 
+     /// SDL stream attached to an opened input/output device
+     SDL_AudioStream* stream{};
++    /// Host channel given to the guest on both channels, -1 for both as they are (EDEN_MICS)
++    int capture_channel{-1};
+ };
+ 
+ /// Configure the selected device name for both playback and capture streams.
+@@ -254,10 +286,32 @@ SDLSink::SDLSink(std::string_view target_device_name) {
+ SDLSink::~SDLSink() = default;
+ 
+ SinkStream* SDLSink::AcquireSinkStream(Core::System& system, u32 system_channels_,
+-                                       const std::string&, StreamType type) {
++                                       const std::string& stream_name, StreamType type) {
+     system_channels = system_channels_;
++    SDL_AudioDeviceID forced_device = 0;
++    int capture_channel = -1;
++    bool missing_input = false;
++    if (type == StreamType::In) {
++        // Stream names are "<guest device>-<session>"; EDEN_MICS maps guest devices to host inputs.
++        const auto guest = std::string_view{stream_name}.substr(0, stream_name.rfind('-'));
++        if (const auto mic = AudioIn::FindHostMic(guest)) {
++            forced_device = mic->device.empty()
++                                ? SDL_AUDIO_DEVICE_DEFAULT_RECORDING
++                                : FindRecordingDevice(mic->device, mic->occurrence);
++            capture_channel = mic->channel;
++            LOG_INFO(Service_Audio, "{}: host input '{}' #{} channel {} -> SDL device {}",
++                     stream_name, mic->device, mic->occurrence, mic->channel, forced_device);
++            if (forced_device == 0) {
++                // Unplugged since it was listed: capture silence, never another input.
++                LOG_ERROR(Service_Audio, "{}: no host input matches '{}' #{}", stream_name,
++                          mic->device, mic->occurrence);
++                missing_input = true;
++            }
++        }
++    }
+     SinkStreamPtr& stream = sink_streams.emplace_back(std::make_unique<SDLSinkStream>(
+-        device_channels, system_channels, output_device, input_device, type, system));
++        device_channels, system_channels, output_device, input_device, type, system,
++        forced_device, capture_channel, missing_input));
+     stream->SetDeviceVolume(device_volume);
+     return stream.get();
+ }
+diff --git a/src/common/settings.h b/src/common/settings.h
+index 54998aa..4a4af89 100644
+--- a/src/common/settings.h
++++ b/src/common/settings.h
+@@ -896,8 +896,9 @@ struct Values {
+                                                          true};
+ 
+     // System
++    // Spanish in the Let's Sing build (the game has no Latin American Spanish: it would fall back to English)
+     SwitchableSetting<Language, true> language_index{linkage,
+-                                                     Language::EnglishAmerican,
++                                                     Language::Spanish,
+                                                      "language_index",
+                                                      Category::System};
+     SwitchableSetting<Region, true> region_index{linkage, Region::Usa, "region_index", Category::System};
+@@ -1113,7 +1114,8 @@ struct Values {
+     // Network
+     Setting<std::string> network_interface{linkage, std::string(), "network_interface",
+                                            Category::Network};
+-    SwitchableSetting<bool> airplane_mode{linkage, true, "airplane_mode", Category::Network};
++    // Off in the Let's Sing build: the game's phone microphones and the rooms need the network.
++    SwitchableSetting<bool> airplane_mode{linkage, false, "airplane_mode", Category::Network};
+     Setting<bool> lan_play{linkage, false, "lan_play", Category::Network};
+     Setting<bool> nextendo_enabled{linkage, false, "nextendo_enabled", Category::Network};
+     // Replaces the current user's nickname and icon with the Nextendo account's.
+diff --git a/src/core/hle/service/sockets/bsd.cpp b/src/core/hle/service/sockets/bsd.cpp
+index 97ee5a0..722d04e 100644
+--- a/src/core/hle/service/sockets/bsd.cpp
++++ b/src/core/hle/service/sockets/bsd.cpp
+@@ -1261,6 +1261,60 @@ void BSD_USA::Fcntl(HLERequestContext& ctx) {
+     rb.PushEnum(bsd_errno);
+ }
+ 
++void BSD_USA::Ioctl(HLERequestContext& ctx) {
++    // fd, request and the number of buffers; the argument comes in input buffer 0 and goes back in
++    // output buffer 0, as for libnx's bsdIoctl. Unity's Socket.Available asks FIONREAD, and
++    // LiteNetLib in manual mode (Let's Sing's phone microphones) reads only when it is not zero.
++    IPC::RequestParser rp{ctx};
++    const s32 fd = rp.Pop<s32>();
++    const u32 request = rp.Pop<u32>();
++    constexpr u32 kHorizonFionread = 0x4004667F;   // _IOR('f', 127, int) (not FIONREAD: a macro on Windows)
++    constexpr u32 kHorizonFionbio = 0x8004667E;    // _IOW('f', 126, int)
++
++    s32 ret = 0;
++    Errno bsd_errno = Errno::SUCCESS;
++    const auto descriptor = CopyDescriptor(fd);
++    if (!descriptor) {
++        ret = -1;
++        bsd_errno = Errno::BADF;
++    } else if (request == kHorizonFionread) {
++        const auto [count, err] = descriptor->socket->BytesAvailable();
++        if (count < 0) {
++            ret = -1;
++            bsd_errno = Translate(err);
++        } else if (ctx.CanWriteBuffer(0) && ctx.GetWriteBufferSize(0) >= sizeof(count)) {
++            ctx.WriteBuffer(&count, sizeof(count), 0);
++        }
++    } else if (request == kHorizonFionbio) {
++        s32 enable = 0;
++        if (ctx.CanReadBuffer(0) && ctx.ReadBuffer(0).size() >= sizeof(enable)) {
++            std::memcpy(&enable, ctx.ReadBuffer(0).data(), sizeof(enable));
++        }
++        const auto [flags, get_errno] = FcntlImpl(fd, FcntlCmd::GETFL, 0);
++        if (get_errno != Errno::SUCCESS) {
++            ret = -1;
++            bsd_errno = get_errno;
++        } else {
++            const s32 new_flags = enable != 0 ? (flags | static_cast<s32>(Network::FLAG_O_NONBLOCK))
++                                              : (flags & ~static_cast<s32>(Network::FLAG_O_NONBLOCK));
++            std::tie(ret, bsd_errno) = FcntlImpl(fd, FcntlCmd::SETFL, new_flags);
++        }
++    } else {
++        LOG_WARNING(Service, "(STUBBED) ioctl fd={} request={:#x}", fd, request);
++        if (ctx.CanWriteBuffer(0)) {
++            std::vector<u8> zero(ctx.GetWriteBufferSize(0));
++            ctx.WriteBuffer(zero.data(), zero.size(), 0);
++        }
++    }
++    LOG_TRACE(Service, "ioctl fd={} request={:#x} -> {} errno {}", fd, request, ret,
++              static_cast<u32>(bsd_errno));
++
++    IPC::ResponseBuilder rb{ctx, 4};
++    rb.Push(ResultSuccess);
++    rb.Push<s32>(ret);
++    rb.PushEnum(bsd_errno);
++}
++
+ void BSD_USA::SetSockOpt(HLERequestContext& ctx) {
+     IPC::RequestParser rp{ctx};
+ 
+@@ -3407,7 +3461,7 @@ BSD_USA::BSD_USA(Core::System& system_, const char* name, bool is_user_,
+         {16, &BSD_USA::GetSockName, "GetSockName"},
+         {17, &BSD_USA::GetSockOpt, "GetSockOpt"},
+         {18, &BSD_USA::Listen, "Listen"},
+-        {19, &BSD_USA::StubReplyZeroed, "Ioctl"},
++        {19, &BSD_USA::Ioctl, "Ioctl"},
+         {20, &BSD_USA::Fcntl, "Fcntl"},
+         {21, &BSD_USA::SetSockOpt, "SetSockOpt"},
+         {22, &BSD_USA::Shutdown, "Shutdown"},
+diff --git a/src/core/hle/service/sockets/bsd.h b/src/core/hle/service/sockets/bsd.h
+index 6b0e621..eaa569d 100644
+--- a/src/core/hle/service/sockets/bsd.h
++++ b/src/core/hle/service/sockets/bsd.h
+@@ -195,6 +195,7 @@ private:
+     void GetSockOpt(HLERequestContext& ctx);
+     void Listen(HLERequestContext& ctx);
+     void Fcntl(HLERequestContext& ctx);
++    void Ioctl(HLERequestContext& ctx);
+     void SetSockOpt(HLERequestContext& ctx);
+     void Shutdown(HLERequestContext& ctx);
+     void Recv(HLERequestContext& ctx);
+diff --git a/src/core/internal_network/network.cpp b/src/core/internal_network/network.cpp
+index 0bbea0c..5c3829c 100644
+--- a/src/core/internal_network/network.cpp
++++ b/src/core/internal_network/network.cpp
+@@ -7,6 +7,7 @@
+ #include <array>
+ #include <atomic>
+ #include <cstring>
++#include <deque>
+ #include <limits>
+ #include <string>
+ #include <utility>
+@@ -28,6 +29,7 @@
+ #include <netinet/in.h>
+ #include <netinet/tcp.h>
+ #include <poll.h>
++#include <sys/ioctl.h>
+ #include <sys/socket.h>
+ #include <sys/time.h>
+ #include <unistd.h>
+@@ -967,6 +969,12 @@ std::pair<s32, Errno> Poll(std::vector<PollFD>& pollfds, s32 timeout) {
+     return {-1, GetAndLogLastError()};
+ }
+ 
++struct Socket::Stash {
++    std::mutex mutex;
++    std::deque<std::pair<std::vector<u8>, sockaddr_storage>> datagrams;
++    size_t bytes = 0;
++};
++
+ Socket::~Socket() {
+     if (fd == INVALID_SOCKET) {
+         return;
+@@ -977,6 +985,7 @@ Socket::~Socket() {
+ 
+ Socket::Socket(Socket&& rhs) noexcept {
+     fd = std::exchange(rhs.fd, INVALID_SOCKET);
++    stash = std::move(rhs.stash);
+     socket_type = rhs.socket_type;
+     socket_domain = rhs.socket_domain;
+ #ifdef _WIN32
+@@ -1249,6 +1258,9 @@ bool Socket::WaitOutDontWait(u64 epoch) {
+ std::pair<s32, Errno> Socket::Recv(int flags, std::span<u8> message) {
+     ASSERT((flags & ~FLAG_MSG_DONTWAIT) == 0);
+     ASSERT(message.size() < static_cast<size_t>((std::numeric_limits<int>::max)()));
++    if (auto stashed = FromStash(message, nullptr, false)) {
++        return *stashed;
++    }
+ 
+     return Transfer(flags, [&](int host_flags) -> std::pair<s32, Errno> {
+         const auto result = recv(fd, reinterpret_cast<char*>(message.data()),
+@@ -1264,6 +1276,9 @@ std::pair<s32, Errno> Socket::Recv(int flags, std::span<u8> message) {
+ std::pair<s32, Errno> Socket::RecvFrom(int flags, std::span<u8> message, SockAddrIn* addr) {
+     ASSERT((flags & ~FLAG_MSG_DONTWAIT) == 0);
+     ASSERT(message.size() < static_cast<size_t>((std::numeric_limits<int>::max)()));
++    if (auto stashed = FromStash(message, addr, false)) {
++        return *stashed;
++    }
+ 
+     return Transfer(flags, [&](int host_flags) -> std::pair<s32, Errno> {
+         sockaddr_storage addr_in{};
+@@ -1291,6 +1306,9 @@ std::pair<s32, Errno> Socket::RecvMsg(int flags, std::span<u8> message, SockAddr
+     ASSERT(message.size() < static_cast<size_t>((std::numeric_limits<int>::max)()));
+ 
+     msg_flags = 0;
++    if (auto stashed = FromStash(message, addr, (flags & FLAG_MSG_PEEK) != 0)) {
++        return *stashed;
++    }
+     const int peek_flags = (flags & FLAG_MSG_PEEK) != 0 ? MSG_PEEK : 0;
+     return Transfer(flags, [&](int host_flags) -> std::pair<s32, Errno> {
+         const int native_flags = peek_flags | host_flags;
+@@ -1506,6 +1524,69 @@ std::pair<s32, Errno> Socket::GetIpv6Option(Ipv6Option option) {
+     return GetSockOpt<s32>(fd, IPPROTO_IPV6, TranslateIpv6OptionToNative(option));
+ }
+ 
++std::optional<std::pair<s32, Errno>> Socket::FromStash(std::span<u8> message, SockAddrIn* addr,
++                                                       bool peek) {
++    if (!stash) {
++        return std::nullopt;
++    }
++    std::scoped_lock lock{stash->mutex};
++    if (stash->datagrams.empty()) {
++        return std::nullopt;
++    }
++    auto& [data, from] = stash->datagrams.front();
++    const size_t copied = (std::min)(data.size(), message.size());
++    std::memcpy(message.data(), data.data(), copied);
++    if (addr) {
++        *addr = TranslateToSockAddrIn(from);
++    }
++    if (!peek) {
++        stash->bytes -= data.size();
++        stash->datagrams.pop_front();
++    }
++    return std::pair<s32, Errno>{static_cast<s32>(copied), Errno::SUCCESS};
++}
++
++std::pair<s32, Errno> Socket::BytesAvailable() {
++#ifdef _WIN32
++    // Winsock's FIONREAD already counts every queued datagram.
++    u_long count = 0;
++    if (ioctlsocket(fd, FIONREAD, &count) == SOCKET_ERROR) {
++        return {-1, ForDomain(socket_domain, GetAndLogLastError())};
++    }
++    return {static_cast<s32>(count), Errno::SUCCESS};
++#else
++    if (socket_type != Type::DGRAM) {
++        int count = 0;
++        if (ioctl(fd, FIONREAD, &count) < 0) {
++            return {-1, ForDomain(socket_domain, GetAndLogLastError())};
++        }
++        return {count, Errno::SUCCESS};
++    }
++    {
++        static std::mutex create_mutex;
++        std::scoped_lock create_lock{create_mutex};
++        if (!stash) {
++            stash = std::make_shared<Stash>();
++        }
++    }
++    std::scoped_lock lock{stash->mutex};
++    static thread_local std::array<u8, 65536> buffer;
++    for (size_t i = 0; i < 1024; ++i) {
++        sockaddr_storage from{};
++        socklen_t from_len = sizeof(from);
++        const ssize_t got = recvfrom(fd, buffer.data(), buffer.size(), MSG_DONTWAIT,
++                                     reinterpret_cast<sockaddr*>(&from), &from_len);
++        if (got < 0) {
++            break;
++        }
++        stash->datagrams.emplace_back(std::vector<u8>(buffer.begin(), buffer.begin() + got), from);
++        stash->bytes += static_cast<size_t>(got);
++    }
++    return {static_cast<s32>((std::min)(stash->bytes, static_cast<size_t>(INT32_MAX))),
++            Errno::SUCCESS};
++#endif
++}
++
+ Errno Socket::SetNonBlock(bool enable) {
+ #ifdef _WIN32
+     std::scoped_lock lock{mode_mutex};
+diff --git a/src/core/internal_network/network_interface.cpp b/src/core/internal_network/network_interface.cpp
+index e530e28..1adb390 100644
+--- a/src/core/internal_network/network_interface.cpp
++++ b/src/core/internal_network/network_interface.cpp
+@@ -277,8 +277,15 @@ std::vector<Network::NetworkInterface> GetAvailableNetworkInterfaces(bool) {
+ std::optional<Network::NetworkInterface> GetSelectedNetworkInterface() {
+     auto const& sel_if = Settings::values.network_interface.GetValue();
+     if (auto const ifaces = Network::GetAvailableNetworkInterfaces(); ifaces.size() > 0) {
+-        if (sel_if.empty())
++        if (sel_if.empty()) {
++            // None chosen: the one with the default route (the home network), not a bridge or VPN
++            // that happens to come first.
++            if (auto const routed = std::ranges::find_if(ifaces, [](const auto& iface) {
++                    return iface.gateway.s_addr != 0;
++                }); routed != ifaces.end())
++                return *routed;
+             return ifaces[0];
++        }
+         if (auto const res = std::ranges::find_if(ifaces, [&sel_if](const auto& iface) {
+             return iface.name == sel_if;
+         }); res != ifaces.end())
+diff --git a/src/core/internal_network/sockets.h b/src/core/internal_network/sockets.h
+index f6b0098..b26403e 100644
+--- a/src/core/internal_network/sockets.h
++++ b/src/core/internal_network/sockets.h
+@@ -111,6 +111,11 @@ public:
+ 
+     virtual Errno SetNonBlock(bool enable) = 0;
+ 
++    /// The bytes a receive would get now (FIONREAD). Sockets without a host socket have none.
++    virtual std::pair<s32, Errno> BytesAvailable() {
++        return {0, Errno::SUCCESS};
++    }
++
+     virtual Errno SetIpv6Option(Ipv6Option option, s32 value) = 0;
+ 
+     virtual std::pair<s32, Errno> GetIpv6Option(Ipv6Option option) = 0;
+@@ -204,6 +209,8 @@ public:
+ 
+     Errno SetNonBlock(bool enable) override;
+ 
++    std::pair<s32, Errno> BytesAvailable() override;
++
+     Errno SetIpv6Option(Ipv6Option option, s32 value) override;
+ 
+     std::pair<s32, Errno> GetIpv6Option(Ipv6Option option) override;
+@@ -231,6 +238,14 @@ public:
+     std::optional<PollEvents> EmulatedPoll(PollEvents events) override;
+ 
+ private:
++    /// Datagrams read ahead from the host socket by BytesAvailable. The guest's FIONREAD counts
++    /// every queued datagram, as FreeBSD's does, but Linux's counts only the next one; LiteNetLib
++    /// in manual mode reads only what FIONREAD reports, so it fell one datagram per frame behind.
++    struct Stash;
++    std::shared_ptr<Stash> stash;
++    /// Hands out the oldest stashed datagram, if any (and keeps it when peeking).
++    std::optional<std::pair<s32, Errno>> FromStash(std::span<u8> message, SockAddrIn* addr, bool peek);
++
+     /// Runs operation, a host receive or send given the host flags to add to its own: those that
+     /// keep it from waiting if flags holds FLAG_MSG_DONTWAIT, none otherwise.
+     template <typename Operation>
+diff --git a/src/lichii_cmd/emu_window/emu_window_sdl3.cpp b/src/lichii_cmd/emu_window/emu_window_sdl3.cpp
+index e04d246..6a98e26 100644
+--- a/src/lichii_cmd/emu_window/emu_window_sdl3.cpp
++++ b/src/lichii_cmd/emu_window/emu_window_sdl3.cpp
+@@ -24,6 +24,7 @@
+ #include "input_common/drivers/keyboard.h"
+ #include "input_common/drivers/mouse.h"
+ #include "input_common/drivers/touch_screen.h"
++#include "input_common/drivers/tas_input.h"
+ #include "input_common/main.h"
+ #include "lichii_cmd/emu_window/emu_window_sdl3.h"
+ #include "lichii_cmd/lichii_icon.h"
+@@ -170,6 +171,10 @@ void EmuWindow_SDL3::ApplyPendingTitle() {
+     }
+ }
+ 
++void EmuWindow_SDL3::OnFrameDisplayed() {
++    input_subsystem->GetTas()->UpdateThread();
++}
++
+ bool EmuWindow_SDL3::IsShown() const {
+     return window_state.IsShown();
+ }
+diff --git a/src/lichii_cmd/emu_window/emu_window_sdl3.h b/src/lichii_cmd/emu_window/emu_window_sdl3.h
+index 39fbe95..589da2c 100644
+--- a/src/lichii_cmd/emu_window/emu_window_sdl3.h
++++ b/src/lichii_cmd/emu_window/emu_window_sdl3.h
+@@ -50,6 +50,9 @@ public:
+     /// Returns if window is shown (not minimized)
+     bool IsShown() const override;
+ 
++    /// Advances the TAS scripts one frame (EDEN_TAS_AUTOSTART), as the Qt frontend does.
++    void OnFrameDisplayed() override;
++
+     /// Wait for the next event on the main thread.
+     void OnEvent(SDL_Event& event);
+ 
+diff --git a/src/lichii_cmd/lichii.cpp b/src/lichii_cmd/lichii.cpp
+index fc06df1..fd29413 100644
+--- a/src/lichii_cmd/lichii.cpp
++++ b/src/lichii_cmd/lichii.cpp
+@@ -58,6 +58,7 @@
+ #include "frontend_common/config.h"
+ #include "frontend_common/profile_import.h"
+ #include "input_common/drivers/keyboard.h"
++#include "input_common/drivers/tas_input.h"
+ #include "input_common/main.h"
+ #include "network/network.h"
+ #include "sdl_config.h"
+@@ -704,6 +705,28 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
+             break;
+         }
+     }
++    // Updates and DLC from folders of NSP files, as the Qt frontend's external content
++    // directories: EDEN_EXTERNAL_CONTENT=<dir>[:<dir>...]
++    if (const char* ext = std::getenv("EDEN_EXTERNAL_CONTENT"); ext && *ext) {
++        const std::string dirs{ext};
++        for (size_t start = 0; start < dirs.size();) {
++            const size_t end = std::min(dirs.find(':', start), dirs.size());
++            std::error_code ec;
++            for (const auto& entry :
++                 std::filesystem::directory_iterator(dirs.substr(start, end - start), ec)) {
++                const auto path = Common::FS::PathToUTF8String(entry.path());
++                if (path == lp.filepath || entry.path().extension() != ".nsp") {
++                    continue;
++                }
++                if (const auto nsp = state->system.GetFilesystem()->OpenFile(
++                        path, FileSys::OpenMode::Read)) {
++                    LOG_INFO(Frontend, "External content: {}", path);
++                    void(manual_provider.AddEntriesFromContainer(nsp));
++                }
++            }
++            start = end + 1;
++        }
++    }
+     state->system.GetUserChannel().clear();
+ 
+     Service::AM::FrontendAppletParameters load_parameters{
+@@ -752,7 +775,16 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
+             Service::BCAT::Nextendo::PrepareForGame(title_id);
+         }
+     }
++    // Scripted input for unattended tests: EDEN_TAS_AUTOSTART plays the TAS scripts
++    // (<data>/tas/script0-<player>.txt) from boot, without the Qt frontend's hotkey.
++    const bool tas_autostart = std::getenv("EDEN_TAS_AUTOSTART") != nullptr;
++    if (tas_autostart) {
++        Settings::values.tas_enable = true;
++    }
+     const Core::SystemResultStatus load_result = state->system.Load(*state->emu_window, lp.filepath, load_parameters);
++    if (tas_autostart && load_result == Core::SystemResultStatus::Success) {
++        state->input_subsystem.GetTas()->StartStop();
++    }
+     switch (load_result) {
+     case Core::SystemResultStatus::Success:
+         if (restarted) {
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.cpp b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+index a1a7aa9..ac1b0bb 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+@@ -593,7 +593,7 @@ void PresentManager::DiscardFrame(Frame* frame) {
+                 // Both are made before either is replaced: a creation that throws leaves the frame
+                 // as it was, so a retry can still submit it.
+                 auto& dld = device.GetLogical();
+-                vk::Semaphore render_ready = dld.CreateSemaphore({
++                vk::Semaphore new_render_ready = dld.CreateSemaphore({
+                     .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+                     .pNext = nullptr,
+                     .flags = 0,
+@@ -603,7 +603,7 @@ void PresentManager::DiscardFrame(Frame* frame) {
+                     .pNext = nullptr,
+                     .flags = VK_FENCE_CREATE_SIGNALED_BIT,
+                 });
+-                frame->render_ready = std::move(render_ready);
++                frame->render_ready = std::move(new_render_ready);
+                 frame->present_done = std::move(present_done);
+                 return;
+             }

@@ -1,0 +1,11 @@
+# Let's Sing 2026 en peanuts-native, celulares con 8 GB o más (probado: Galaxy S24 Ultra).
+# Va en /sdcard/Android/data/<paquete>/files/env-0100EE4020D18000.txt (scripts/android_env.sh lo copia).
+# Karaoke: el audio siempre a velocidad real. Por defecto peanuts ajusta hasta un 1 % la velocidad del audio al ritmo
+# de los fotogramas, y eso corre la canción respecto de la voz.
+PN_AUDIO_FOLLOW=0
+# Pipelines nuevas en segundo plano: sin tirones cuando aparece un efecto por primera vez.
+DM_VK_PSO_ASYNC=2
+# Red de casa real: el micrófono del celular del juego (CantaMic, código "Code appli") y las salas para cantar a distancia.
+DM_NET=lan
+# La "SD" del juego: el mod lee aquí letssing/duo.ini (platform=android, para que CantaMic diga "Android de ...").
+DM_SDMC=/storage/emulated/0/Android/data/dev.nxnative.android.lstest/files/sdmc

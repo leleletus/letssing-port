@@ -1,0 +1,95 @@
+diff --git a/src/lichii_cmd/emu_window/emu_window_sdl3.cpp b/src/lichii_cmd/emu_window/emu_window_sdl3.cpp
+index e04d246..6a98e26 100644
+--- a/src/lichii_cmd/emu_window/emu_window_sdl3.cpp
++++ b/src/lichii_cmd/emu_window/emu_window_sdl3.cpp
+@@ -24,6 +24,7 @@
+ #include "input_common/drivers/keyboard.h"
+ #include "input_common/drivers/mouse.h"
+ #include "input_common/drivers/touch_screen.h"
++#include "input_common/drivers/tas_input.h"
+ #include "input_common/main.h"
+ #include "lichii_cmd/emu_window/emu_window_sdl3.h"
+ #include "lichii_cmd/lichii_icon.h"
+@@ -170,6 +171,10 @@ void EmuWindow_SDL3::ApplyPendingTitle() {
+     }
+ }
+ 
++void EmuWindow_SDL3::OnFrameDisplayed() {
++    input_subsystem->GetTas()->UpdateThread();
++}
++
+ bool EmuWindow_SDL3::IsShown() const {
+     return window_state.IsShown();
+ }
+diff --git a/src/lichii_cmd/emu_window/emu_window_sdl3.h b/src/lichii_cmd/emu_window/emu_window_sdl3.h
+index 39fbe95..589da2c 100644
+--- a/src/lichii_cmd/emu_window/emu_window_sdl3.h
++++ b/src/lichii_cmd/emu_window/emu_window_sdl3.h
+@@ -50,6 +50,9 @@ public:
+     /// Returns if window is shown (not minimized)
+     bool IsShown() const override;
+ 
++    /// Advances the TAS scripts one frame (EDEN_TAS_AUTOSTART), as the Qt frontend does.
++    void OnFrameDisplayed() override;
++
+     /// Wait for the next event on the main thread.
+     void OnEvent(SDL_Event& event);
+ 
+diff --git a/src/lichii_cmd/lichii.cpp b/src/lichii_cmd/lichii.cpp
+index fc06df1..fd29413 100644
+--- a/src/lichii_cmd/lichii.cpp
++++ b/src/lichii_cmd/lichii.cpp
+@@ -58,6 +58,7 @@
+ #include "frontend_common/config.h"
+ #include "frontend_common/profile_import.h"
+ #include "input_common/drivers/keyboard.h"
++#include "input_common/drivers/tas_input.h"
+ #include "input_common/main.h"
+ #include "network/network.h"
+ #include "sdl_config.h"
+@@ -704,6 +705,28 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
+             break;
+         }
+     }
++    // Updates and DLC from folders of NSP files, as the Qt frontend's external content
++    // directories: EDEN_EXTERNAL_CONTENT=<dir>[:<dir>...]
++    if (const char* ext = std::getenv("EDEN_EXTERNAL_CONTENT"); ext && *ext) {
++        const std::string dirs{ext};
++        for (size_t start = 0; start < dirs.size();) {
++            const size_t end = std::min(dirs.find(':', start), dirs.size());
++            std::error_code ec;
++            for (const auto& entry :
++                 std::filesystem::directory_iterator(dirs.substr(start, end - start), ec)) {
++                const auto path = Common::FS::PathToUTF8String(entry.path());
++                if (path == lp.filepath || entry.path().extension() != ".nsp") {
++                    continue;
++                }
++                if (const auto nsp = state->system.GetFilesystem()->OpenFile(
++                        path, FileSys::OpenMode::Read)) {
++                    LOG_INFO(Frontend, "External content: {}", path);
++                    void(manual_provider.AddEntriesFromContainer(nsp));
++                }
++            }
++            start = end + 1;
++        }
++    }
+     state->system.GetUserChannel().clear();
+ 
+     Service::AM::FrontendAppletParameters load_parameters{
+@@ -752,7 +775,16 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
+             Service::BCAT::Nextendo::PrepareForGame(title_id);
+         }
+     }
++    // Scripted input for unattended tests: EDEN_TAS_AUTOSTART plays the TAS scripts
++    // (<data>/tas/script0-<player>.txt) from boot, without the Qt frontend's hotkey.
++    const bool tas_autostart = std::getenv("EDEN_TAS_AUTOSTART") != nullptr;
++    if (tas_autostart) {
++        Settings::values.tas_enable = true;
++    }
+     const Core::SystemResultStatus load_result = state->system.Load(*state->emu_window, lp.filepath, load_parameters);
++    if (tas_autostart && load_result == Core::SystemResultStatus::Success) {
++        state->input_subsystem.GetTas()->StartStop();
++    }
+     switch (load_result) {
+     case Core::SystemResultStatus::Success:
+         if (restarted) {

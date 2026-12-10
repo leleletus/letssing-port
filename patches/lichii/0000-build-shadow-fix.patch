@@ -1,0 +1,22 @@
+diff --git a/src/video_core/renderer_vulkan/vk_present_manager.cpp b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+index a1a7aa9..ac1b0bb 100644
+--- a/src/video_core/renderer_vulkan/vk_present_manager.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_manager.cpp
+@@ -593,7 +593,7 @@ void PresentManager::DiscardFrame(Frame* frame) {
+                 // Both are made before either is replaced: a creation that throws leaves the frame
+                 // as it was, so a retry can still submit it.
+                 auto& dld = device.GetLogical();
+-                vk::Semaphore render_ready = dld.CreateSemaphore({
++                vk::Semaphore new_render_ready = dld.CreateSemaphore({
+                     .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+                     .pNext = nullptr,
+                     .flags = 0,
+@@ -603,7 +603,7 @@ void PresentManager::DiscardFrame(Frame* frame) {
+                     .pNext = nullptr,
+                     .flags = VK_FENCE_CREATE_SIGNALED_BIT,
+                 });
+-                frame->render_ready = std::move(render_ready);
++                frame->render_ready = std::move(new_render_ready);
+                 frame->present_done = std::move(present_done);
+                 return;
+             }

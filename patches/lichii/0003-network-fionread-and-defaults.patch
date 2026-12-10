@@ -1,0 +1,323 @@
+Let's Sing: el micrófono de celular propio del juego y las salas necesitan la red del emulador.
+
+- Ioctl de BSD (antes devolvía siempre 0): FIONREAD y FIONBIO (constantes con otro nombre: en Windows son macros). Unity pregunta FIONREAD en Socket.Available y
+  LiteNetLib en modo manual solo lee si no es 0: sin esto el juego nunca recibía nada del celular.
+- FIONREAD de UDP cuenta todos los datagramas en cola, como FreeBSD (Linux cuenta solo el siguiente): se leen por
+  adelantado y Recv/RecvFrom/RecvMsg los entregan en orden.
+- Sin interfaz elegida, la de la ruta por defecto (la Wi-Fi de casa) en vez de la primera de la lista.
+- Modo avión apagado por defecto en esta compilación.
+- Idioma del sistema: español por defecto (el juego no tiene español de Latinoamérica).
+
+diff --git a/src/common/settings.h b/src/common/settings.h
+index 54998aa..4a4af89 100644
+--- a/src/common/settings.h
++++ b/src/common/settings.h
+@@ -896,8 +896,9 @@ struct Values {
+                                                          true};
+ 
+     // System
++    // Spanish in the Let's Sing build (the game has no Latin American Spanish: it would fall back to English)
+     SwitchableSetting<Language, true> language_index{linkage,
+-                                                     Language::EnglishAmerican,
++                                                     Language::Spanish,
+                                                      "language_index",
+                                                      Category::System};
+     SwitchableSetting<Region, true> region_index{linkage, Region::Usa, "region_index", Category::System};
+@@ -1113,7 +1114,8 @@ struct Values {
+     // Network
+     Setting<std::string> network_interface{linkage, std::string(), "network_interface",
+                                            Category::Network};
+-    SwitchableSetting<bool> airplane_mode{linkage, true, "airplane_mode", Category::Network};
++    // Off in the Let's Sing build: the game's phone microphones and the rooms need the network.
++    SwitchableSetting<bool> airplane_mode{linkage, false, "airplane_mode", Category::Network};
+     Setting<bool> lan_play{linkage, false, "lan_play", Category::Network};
+     Setting<bool> nextendo_enabled{linkage, false, "nextendo_enabled", Category::Network};
+     // Replaces the current user's nickname and icon with the Nextendo account's.
+diff --git a/src/core/hle/service/sockets/bsd.cpp b/src/core/hle/service/sockets/bsd.cpp
+index 97ee5a0..722d04e 100644
+--- a/src/core/hle/service/sockets/bsd.cpp
++++ b/src/core/hle/service/sockets/bsd.cpp
+@@ -1261,6 +1261,60 @@ void BSD_USA::Fcntl(HLERequestContext& ctx) {
+     rb.PushEnum(bsd_errno);
+ }
+ 
++void BSD_USA::Ioctl(HLERequestContext& ctx) {
++    // fd, request and the number of buffers; the argument comes in input buffer 0 and goes back in
++    // output buffer 0, as for libnx's bsdIoctl. Unity's Socket.Available asks FIONREAD, and
++    // LiteNetLib in manual mode (Let's Sing's phone microphones) reads only when it is not zero.
++    IPC::RequestParser rp{ctx};
++    const s32 fd = rp.Pop<s32>();
++    const u32 request = rp.Pop<u32>();
++    constexpr u32 kHorizonFionread = 0x4004667F;   // _IOR('f', 127, int) (not FIONREAD: a macro on Windows)
++    constexpr u32 kHorizonFionbio = 0x8004667E;    // _IOW('f', 126, int)
++
++    s32 ret = 0;
++    Errno bsd_errno = Errno::SUCCESS;
++    const auto descriptor = CopyDescriptor(fd);
++    if (!descriptor) {
++        ret = -1;
++        bsd_errno = Errno::BADF;
++    } else if (request == kHorizonFionread) {
++        const auto [count, err] = descriptor->socket->BytesAvailable();
++        if (count < 0) {
++            ret = -1;
++            bsd_errno = Translate(err);
++        } else if (ctx.CanWriteBuffer(0) && ctx.GetWriteBufferSize(0) >= sizeof(count)) {
++            ctx.WriteBuffer(&count, sizeof(count), 0);
++        }
++    } else if (request == kHorizonFionbio) {
++        s32 enable = 0;
++        if (ctx.CanReadBuffer(0) && ctx.ReadBuffer(0).size() >= sizeof(enable)) {
++            std::memcpy(&enable, ctx.ReadBuffer(0).data(), sizeof(enable));
++        }
++        const auto [flags, get_errno] = FcntlImpl(fd, FcntlCmd::GETFL, 0);
++        if (get_errno != Errno::SUCCESS) {
++            ret = -1;
++            bsd_errno = get_errno;
++        } else {
++            const s32 new_flags = enable != 0 ? (flags | static_cast<s32>(Network::FLAG_O_NONBLOCK))
++                                              : (flags & ~static_cast<s32>(Network::FLAG_O_NONBLOCK));
++            std::tie(ret, bsd_errno) = FcntlImpl(fd, FcntlCmd::SETFL, new_flags);
++        }
++    } else {
++        LOG_WARNING(Service, "(STUBBED) ioctl fd={} request={:#x}", fd, request);
++        if (ctx.CanWriteBuffer(0)) {
++            std::vector<u8> zero(ctx.GetWriteBufferSize(0));
++            ctx.WriteBuffer(zero.data(), zero.size(), 0);
++        }
++    }
++    LOG_TRACE(Service, "ioctl fd={} request={:#x} -> {} errno {}", fd, request, ret,
++              static_cast<u32>(bsd_errno));
++
++    IPC::ResponseBuilder rb{ctx, 4};
++    rb.Push(ResultSuccess);
++    rb.Push<s32>(ret);
++    rb.PushEnum(bsd_errno);
++}
++
+ void BSD_USA::SetSockOpt(HLERequestContext& ctx) {
+     IPC::RequestParser rp{ctx};
+ 
+@@ -3407,7 +3461,7 @@ BSD_USA::BSD_USA(Core::System& system_, const char* name, bool is_user_,
+         {16, &BSD_USA::GetSockName, "GetSockName"},
+         {17, &BSD_USA::GetSockOpt, "GetSockOpt"},
+         {18, &BSD_USA::Listen, "Listen"},
+-        {19, &BSD_USA::StubReplyZeroed, "Ioctl"},
++        {19, &BSD_USA::Ioctl, "Ioctl"},
+         {20, &BSD_USA::Fcntl, "Fcntl"},
+         {21, &BSD_USA::SetSockOpt, "SetSockOpt"},
+         {22, &BSD_USA::Shutdown, "Shutdown"},
+diff --git a/src/core/hle/service/sockets/bsd.h b/src/core/hle/service/sockets/bsd.h
+index 6b0e621..eaa569d 100644
+--- a/src/core/hle/service/sockets/bsd.h
++++ b/src/core/hle/service/sockets/bsd.h
+@@ -195,6 +195,7 @@ private:
+     void GetSockOpt(HLERequestContext& ctx);
+     void Listen(HLERequestContext& ctx);
+     void Fcntl(HLERequestContext& ctx);
++    void Ioctl(HLERequestContext& ctx);
+     void SetSockOpt(HLERequestContext& ctx);
+     void Shutdown(HLERequestContext& ctx);
+     void Recv(HLERequestContext& ctx);
+diff --git a/src/core/internal_network/network.cpp b/src/core/internal_network/network.cpp
+index 0bbea0c..5c3829c 100644
+--- a/src/core/internal_network/network.cpp
++++ b/src/core/internal_network/network.cpp
+@@ -7,6 +7,7 @@
+ #include <array>
+ #include <atomic>
+ #include <cstring>
++#include <deque>
+ #include <limits>
+ #include <string>
+ #include <utility>
+@@ -28,6 +29,7 @@
+ #include <netinet/in.h>
+ #include <netinet/tcp.h>
+ #include <poll.h>
++#include <sys/ioctl.h>
+ #include <sys/socket.h>
+ #include <sys/time.h>
+ #include <unistd.h>
+@@ -967,6 +969,12 @@ std::pair<s32, Errno> Poll(std::vector<PollFD>& pollfds, s32 timeout) {
+     return {-1, GetAndLogLastError()};
+ }
+ 
++struct Socket::Stash {
++    std::mutex mutex;
++    std::deque<std::pair<std::vector<u8>, sockaddr_storage>> datagrams;
++    size_t bytes = 0;
++};
++
+ Socket::~Socket() {
+     if (fd == INVALID_SOCKET) {
+         return;
+@@ -977,6 +985,7 @@ Socket::~Socket() {
+ 
+ Socket::Socket(Socket&& rhs) noexcept {
+     fd = std::exchange(rhs.fd, INVALID_SOCKET);
++    stash = std::move(rhs.stash);
+     socket_type = rhs.socket_type;
+     socket_domain = rhs.socket_domain;
+ #ifdef _WIN32
+@@ -1249,6 +1258,9 @@ bool Socket::WaitOutDontWait(u64 epoch) {
+ std::pair<s32, Errno> Socket::Recv(int flags, std::span<u8> message) {
+     ASSERT((flags & ~FLAG_MSG_DONTWAIT) == 0);
+     ASSERT(message.size() < static_cast<size_t>((std::numeric_limits<int>::max)()));
++    if (auto stashed = FromStash(message, nullptr, false)) {
++        return *stashed;
++    }
+ 
+     return Transfer(flags, [&](int host_flags) -> std::pair<s32, Errno> {
+         const auto result = recv(fd, reinterpret_cast<char*>(message.data()),
+@@ -1264,6 +1276,9 @@ std::pair<s32, Errno> Socket::Recv(int flags, std::span<u8> message) {
+ std::pair<s32, Errno> Socket::RecvFrom(int flags, std::span<u8> message, SockAddrIn* addr) {
+     ASSERT((flags & ~FLAG_MSG_DONTWAIT) == 0);
+     ASSERT(message.size() < static_cast<size_t>((std::numeric_limits<int>::max)()));
++    if (auto stashed = FromStash(message, addr, false)) {
++        return *stashed;
++    }
+ 
+     return Transfer(flags, [&](int host_flags) -> std::pair<s32, Errno> {
+         sockaddr_storage addr_in{};
+@@ -1291,6 +1306,9 @@ std::pair<s32, Errno> Socket::RecvMsg(int flags, std::span<u8> message, SockAddr
+     ASSERT(message.size() < static_cast<size_t>((std::numeric_limits<int>::max)()));
+ 
+     msg_flags = 0;
++    if (auto stashed = FromStash(message, addr, (flags & FLAG_MSG_PEEK) != 0)) {
++        return *stashed;
++    }
+     const int peek_flags = (flags & FLAG_MSG_PEEK) != 0 ? MSG_PEEK : 0;
+     return Transfer(flags, [&](int host_flags) -> std::pair<s32, Errno> {
+         const int native_flags = peek_flags | host_flags;
+@@ -1506,6 +1524,69 @@ std::pair<s32, Errno> Socket::GetIpv6Option(Ipv6Option option) {
+     return GetSockOpt<s32>(fd, IPPROTO_IPV6, TranslateIpv6OptionToNative(option));
+ }
+ 
++std::optional<std::pair<s32, Errno>> Socket::FromStash(std::span<u8> message, SockAddrIn* addr,
++                                                       bool peek) {
++    if (!stash) {
++        return std::nullopt;
++    }
++    std::scoped_lock lock{stash->mutex};
++    if (stash->datagrams.empty()) {
++        return std::nullopt;
++    }
++    auto& [data, from] = stash->datagrams.front();
++    const size_t copied = (std::min)(data.size(), message.size());
++    std::memcpy(message.data(), data.data(), copied);
++    if (addr) {
++        *addr = TranslateToSockAddrIn(from);
++    }
++    if (!peek) {
++        stash->bytes -= data.size();
++        stash->datagrams.pop_front();
++    }
++    return std::pair<s32, Errno>{static_cast<s32>(copied), Errno::SUCCESS};
++}
++
++std::pair<s32, Errno> Socket::BytesAvailable() {
++#ifdef _WIN32
++    // Winsock's FIONREAD already counts every queued datagram.
++    u_long count = 0;
++    if (ioctlsocket(fd, FIONREAD, &count) == SOCKET_ERROR) {
++        return {-1, ForDomain(socket_domain, GetAndLogLastError())};
++    }
++    return {static_cast<s32>(count), Errno::SUCCESS};
++#else
++    if (socket_type != Type::DGRAM) {
++        int count = 0;
++        if (ioctl(fd, FIONREAD, &count) < 0) {
++            return {-1, ForDomain(socket_domain, GetAndLogLastError())};
++        }
++        return {count, Errno::SUCCESS};
++    }
++    {
++        static std::mutex create_mutex;
++        std::scoped_lock create_lock{create_mutex};
++        if (!stash) {
++            stash = std::make_shared<Stash>();
++        }
++    }
++    std::scoped_lock lock{stash->mutex};
++    static thread_local std::array<u8, 65536> buffer;
++    for (size_t i = 0; i < 1024; ++i) {
++        sockaddr_storage from{};
++        socklen_t from_len = sizeof(from);
++        const ssize_t got = recvfrom(fd, buffer.data(), buffer.size(), MSG_DONTWAIT,
++                                     reinterpret_cast<sockaddr*>(&from), &from_len);
++        if (got < 0) {
++            break;
++        }
++        stash->datagrams.emplace_back(std::vector<u8>(buffer.begin(), buffer.begin() + got), from);
++        stash->bytes += static_cast<size_t>(got);
++    }
++    return {static_cast<s32>((std::min)(stash->bytes, static_cast<size_t>(INT32_MAX))),
++            Errno::SUCCESS};
++#endif
++}
++
+ Errno Socket::SetNonBlock(bool enable) {
+ #ifdef _WIN32
+     std::scoped_lock lock{mode_mutex};
+diff --git a/src/core/internal_network/network_interface.cpp b/src/core/internal_network/network_interface.cpp
+index e530e28..1adb390 100644
+--- a/src/core/internal_network/network_interface.cpp
++++ b/src/core/internal_network/network_interface.cpp
+@@ -277,8 +277,15 @@ std::vector<Network::NetworkInterface> GetAvailableNetworkInterfaces(bool) {
+ std::optional<Network::NetworkInterface> GetSelectedNetworkInterface() {
+     auto const& sel_if = Settings::values.network_interface.GetValue();
+     if (auto const ifaces = Network::GetAvailableNetworkInterfaces(); ifaces.size() > 0) {
+-        if (sel_if.empty())
++        if (sel_if.empty()) {
++            // None chosen: the one with the default route (the home network), not a bridge or VPN
++            // that happens to come first.
++            if (auto const routed = std::ranges::find_if(ifaces, [](const auto& iface) {
++                    return iface.gateway.s_addr != 0;
++                }); routed != ifaces.end())
++                return *routed;
+             return ifaces[0];
++        }
+         if (auto const res = std::ranges::find_if(ifaces, [&sel_if](const auto& iface) {
+             return iface.name == sel_if;
+         }); res != ifaces.end())
+diff --git a/src/core/internal_network/sockets.h b/src/core/internal_network/sockets.h
+index f6b0098..b26403e 100644
+--- a/src/core/internal_network/sockets.h
++++ b/src/core/internal_network/sockets.h
+@@ -111,6 +111,11 @@ public:
+ 
+     virtual Errno SetNonBlock(bool enable) = 0;
+ 
++    /// The bytes a receive would get now (FIONREAD). Sockets without a host socket have none.
++    virtual std::pair<s32, Errno> BytesAvailable() {
++        return {0, Errno::SUCCESS};
++    }
++
+     virtual Errno SetIpv6Option(Ipv6Option option, s32 value) = 0;
+ 
+     virtual std::pair<s32, Errno> GetIpv6Option(Ipv6Option option) = 0;
+@@ -204,6 +209,8 @@ public:
+ 
+     Errno SetNonBlock(bool enable) override;
+ 
++    std::pair<s32, Errno> BytesAvailable() override;
++
+     Errno SetIpv6Option(Ipv6Option option, s32 value) override;
+ 
+     std::pair<s32, Errno> GetIpv6Option(Ipv6Option option) override;
+@@ -231,6 +238,14 @@ public:
+     std::optional<PollEvents> EmulatedPoll(PollEvents events) override;
+ 
+ private:
++    /// Datagrams read ahead from the host socket by BytesAvailable. The guest's FIONREAD counts
++    /// every queued datagram, as FreeBSD's does, but Linux's counts only the next one; LiteNetLib
++    /// in manual mode reads only what FIONREAD reports, so it fell one datagram per frame behind.
++    struct Stash;
++    std::shared_ptr<Stash> stash;
++    /// Hands out the oldest stashed datagram, if any (and keeps it when peeking).
++    std::optional<std::pair<s32, Errno>> FromStash(std::span<u8> message, SockAddrIn* addr, bool peek);
++
+     /// Runs operation, a host receive or send given the host flags to add to its own: those that
+     /// keep it from waiting if flags holds FLAG_MSG_DONTWAIT, none otherwise.
+     template <typename Operation>
