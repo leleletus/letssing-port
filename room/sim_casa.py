@@ -108,12 +108,15 @@ async def main():
             elif m['t'] == 'go':
                 log('juego de Beto', 'salida recibida: canta')
                 playing = True
-                asyncio.create_task(beto_scores())
-                asyncio.create_task(beto_voice(m.get('at') or int(time.time() * 1000)))
+                go_at = m.get('at') or int(time.time() * 1000)
+                asyncio.create_task(beto_scores(go_at))
+                asyncio.create_task(beto_voice(go_at))
             elif m['t'] == 'scores' and m.get('final'):
                 log('juego de Beto', f'final de {m["name"]}: {m["p"]}')
 
-    async def beto_scores():
+    async def beto_scores(go_at):
+        # como un juego de verdad: la canción (y su reloj) empieza al final de la cuenta atrás, no al recibir la salida
+        await asyncio.sleep(max(0.0, go_at / 1000 - time.time()))
         score = 0.0
         for sec in range(400):
             score = min(97.0, score + random.uniform(0.2, 0.6))
