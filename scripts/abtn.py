@@ -12,6 +12,11 @@ P = {'A': (2229, 489), 'B': (2112, 603), 'X': (2112, 375), 'Y': (1995, 489), 'DU
      'DLEFT': (95, 900), 'DRIGHT': (265, 900), 'ZL': (108, 99), 'ZR': (2229, 99), 'PLUS': (1908, 99), 'MINUS': (430, 99),
      'L': (276, 96), 'R': (2061, 96),
      'JUEGO': (291, 735)}             # JUEGO: el primer juego de la lista de peanuts (lo abre)
+# peanuts 0.2.0 movió los controles en pantalla (medido en el S24 Ultra, 2340x1080): LS_ABTN=020 los usa
+if os.environ.get('LS_ABTN') == '020':
+    P.update({'A': (2250, 600), 'B': (2118, 711), 'X': (2118, 495), 'Y': (1983, 600), 'DUP': (570, 786), 'DDOWN': (570, 951),
+              'DLEFT': (489, 870), 'DRIGHT': (651, 870), 'ZL': (75, 189), 'ZR': (2259, 189), 'L': (150, 315), 'R': (2190, 315),
+              'PLUS': (2259, 885), 'MINUS': (75, 885)})
 
 
 def screen():
