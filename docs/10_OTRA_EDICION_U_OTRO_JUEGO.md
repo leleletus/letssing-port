@@ -81,6 +81,12 @@ Fases y estado en `third_party/peanuts-switch2/peanuts-docs/SWITCH2.md`; lo apre
 - Si el juego lee el mando varias veces por fotograma y va lento, las pulsaciones cortas se pierden: el cerrojo de pulsación dura
   todo el fotograma (`DM_PAD_LATCH_FRAME`).
 - En la parada, los hilos propios del driver de GPU (los que crea al abrirse) no se pausan: su gancho de salida los espera.
+- Canciones convertidas en el NRO: la capa del contenido extra va en `DM_AOC_OVERLAY<índice>` (para Let's Sing 2026, `DM_AOC_OVERLAY3`; no la de los
+  mods, `DM_AOC_OVERLAY_3`), con su `songs_int.json`; el registro dice `add-on content 3 reads ... first`.
+- Rendimiento: sin fallos de escritura no hay seguimiento de páginas, así que las texturas que escribe la CPU se comparan por un hash de su contenido; las que
+  escribe la GPU (vídeo Bink, render targets) no pueden usar ese atajo. La limpieza de caché de la memoria importada es lo siguiente que pesa.
+- Salas y mando por red local: un servidor de salas en la misma red de casa (`room/lsroom_server.py`) y `room/sim_casa.py` bastan para probar el modo
+  "a distancia" sin internet.
 
 ### Reglas de la consola que costó encontrar
 - `svcMapPhysicalMemory` al principio de la región alias mata el proceso: se empieza a 1 GB del inicio, alineado a 1 GB.
