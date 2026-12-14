@@ -73,6 +73,14 @@ Fases y estado en `third_party/peanuts-switch2/peanuts-docs/SWITCH2.md`; lo apre
 - Copia a la consola: `~/switch-builds/switch2/copiar_peanuts_f2.py` (MTP o SD montada).
 - Abrir el hbmenu desde un juego de **Switch 2**: da ~9 GB al NRO (uno de Switch 1 como Mario Kart 8 Deluxe da ~6,2 GB).
   El NRO reparte la memoria solo.
+- Un solo NRO (`peanuts.nro`) con sonido (audren), red local (`DM_NET=lan`, solo direcciones de casa) y micrófonos: los móviles por
+  wifi y los que lista el servicio de audio de la consola (`audin:u`: micrófono propio y USB de clase audio; un adaptador SingStar
+  estéreo da dos jugadores). En el dock la consola solo lista la toma de auriculares. `env.txt` necesita `HZ_SD_KICK_MS=5`.
+- Si un vídeo de canción sale verde o sin texturas, mirar las líneas `texture ID ... not registered`: los IDs de textura no deben
+  llevar la base del pool sumada dos veces (al grabar y al reproducir).
+- Si el juego lee el mando varias veces por fotograma y va lento, las pulsaciones cortas se pierden: el cerrojo de pulsación dura
+  todo el fotograma (`DM_PAD_LATCH_FRAME`).
+- En la parada, los hilos propios del driver de GPU (los que crea al abrirse) no se pausan: su gancho de salida los espera.
 
 ### Reglas de la consola que costó encontrar
 - `svcMapPhysicalMemory` al principio de la región alias mata el proceso: se empieza a 1 GB del inicio, alineado a 1 GB.
