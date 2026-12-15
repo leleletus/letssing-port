@@ -117,3 +117,22 @@ Fases y estado en `third_party/peanuts-switch2/peanuts-docs/SWITCH2.md`; lo apre
 - Medir con la capturadora (`clip.py` y su línea de estabilidad), no con el contador del juego: el juego puede decir 60,0 fps y la tele
   repetir imágenes (vsync del host contra el de la tele).
 - **No abrir una sesión de vi propia** (`HZ_VSYNC_REAL`): rompió la imagen y el arranque del hbmenu hasta intervención manual.
+- **Medir con tres fuentes y un contador en pantalla.** Una capturadora barata pierde imágenes por su cuenta. `HZ_FRAME_STAMP=1` dibuja un
+  contador de 12 bits en una esquina y `tools/contador.py` (en el banco de pruebas) separa "la consola repitió" de "la capturadora
+  perdió". Cada medida: contador + registro del juego + capturadora, con media, mediana, 1 % bajo y mínimo (`cuadro_fps.py`).
+- **El peor caso decide.** Con 4 jugadores el juego dibuja ~3 veces más que con uno (≈350 draws por imagen). Elegir la canción de peor
+  caso con datos (bitrate y movimiento del vídeo, notas por segundo), no a ojo.
+- **Lo que más pesaba y cómo se quitó** (Let's Sing, 43,5 → 59,5 fps con 4 jugadores):
+  - comprobaciones de texturas que caían todas en la misma imagen → repartirlas y poner un tope de MB por comprobación
+    (`HZ_VK_TEX_STAGGER`, `HZ_VK_TEX_BUDGET_MB`); una comprobación "por muestras" mal contada hacía la mitad enteras;
+  - copias de uniformes en cada draw (el juego actualiza uniformes ~1 vez por draw) → base compartida y memo de direcciones
+    (`HZ_VK_UB_BASE`, `HZ_VK_ADDR_MEMO`);
+  - el audio de los micros por wifi llegaba a ráfagas y el motor de tono del juego procesaba el atasco de golpe en el hilo principal
+    (tirones de 40-75 ms) → entregarlo a ritmo fijo de 10 ms por micro (`HZ_MIC_PACE`).
+- **Lo que queda** cuando la CPU ya sobra: el desfase entre el reloj de vsync del host (60,000 Hz fijo) y la pantalla real.
+- **Donante del hbmenu:** decide memoria, reserva del sistema, hilos y servicios. Un donante de Switch 2 grande y reciente es lo seguro;
+  uno de Switch 1 puede no tener reserva del sistema (el port muere al mapear memoria) o tener un límite de hilos bajo.
+- **Programas de prueba en la consola:** solo escritura a fichero. Nada de `consoleInit` ni sesiones de vi o nvdrv: dejaron la imagen de
+  la consola en negro hasta un reinicio.
+- **Micrófonos:** audin:u da a un homebrew una sola entrada (la del último aparato enchufado) y usb:hs no es accesible: para varios
+  jugadores, los móviles por la red local.
