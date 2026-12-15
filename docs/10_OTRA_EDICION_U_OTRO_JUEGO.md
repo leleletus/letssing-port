@@ -106,3 +106,14 @@ Fases y estado en `third_party/peanuts-switch2/peanuts-docs/SWITCH2.md`; lo apre
 5. PC (Lichii), Switch 1 y Switch 2 (kaiHEN): mod y canciones.
 6. Switch 2 NRO: `GAME=<ID> sh switch2/build.sh`, `host_args.txt` con los módulos, copiar y probar.
 7. Conversor de canciones: revisar el formato de la edición nueva antes de convertir.
+
+## Rendimiento en Switch 2: lo aprendido (vale para cualquier juego)
+
+- Antes de optimizar el render, mirar **qué IPC hacen los hilos del juego** (`HZ_IPC_PROF=1`, línea `[F6] IPC by call site`). Dos
+  sondeos tiraban el rendimiento de Let's Sing de 60 a 8-27 fps: `getifaddrs` → nifm en el hilo principal (100 ms por llamada) y un
+  lector de `/proc` pensado para Android que en Switch fallaba y repetía sin parar contra el servicio de ficheros.
+- La caché de CPU sobre la memoria importada no es coherente: hay que limpiarla antes de cada envío, pero **solo lo que la GPU usa
+  ahora** (`HZ_VK_DC_RECENT`), no todo lo que usó alguna vez.
+- Medir con la capturadora (`clip.py` y su línea de estabilidad), no con el contador del juego: el juego puede decir 60,0 fps y la tele
+  repetir imágenes (vsync del host contra el de la tele).
+- **No abrir una sesión de vi propia** (`HZ_VSYNC_REAL`): rompió la imagen y el arranque del hbmenu hasta intervención manual.
