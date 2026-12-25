@@ -1,3 +1,5 @@
+[English version](README.md)
+
 # letssing-port: Let's Sing 2026 fuera de la Switch
 
 Ejecutar **tu propia copia** de Let's Sing 2026 (Nintendo Switch, actualización v131072, con sus DLC y las canciones
