@@ -7,7 +7,7 @@ PC Windows y Android, con el mod (saltar intro y final, canción aleatoria, 4 mi
   python3 builder/letssing_builder.py --cli --juego <carpeta o archivos> --keys prod.keys \\
           --destinos switch,pc_linux,android [--salida <carpeta>] [--canciones <salida del conversor>]
 
-Destinos: switch, switch2, pc_linux, pc_windows, android, cantamic, servidor.
+Destinos: switch, switch2, switch2_nro, pc_linux, pc_windows, android, cantamic, servidor.
 Las rutas elegidas se recuerdan en ~/.config/letssing-port/constructor.json (nunca dentro del repositorio).
 """
 from __future__ import annotations
@@ -69,7 +69,7 @@ def cli(a):
                                                            else ['volcado incompleto'])
         if problemas:
             sys.exit('; '.join(problemas))
-    c = Constructor(op)
+    c = Constructor(op, log=lambda s: print(s, flush=True))
     hechos, pendientes, fallos = c.construir()
     print(f'\nSalida: {c.out}')
     for d, t in hechos:

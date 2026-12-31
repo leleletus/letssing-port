@@ -3,12 +3,12 @@
 # letssing-port: Let's Sing 2026 fuera de la Switch
 
 Ejecutar **tu propia copia** de Let's Sing 2026 (Nintendo Switch, actualización v131072, con sus DLC y las canciones
-añadidas con el conversor) en **Android**, **PC Linux** y **PC Windows**, con micrófonos USB (hasta 4 jugadores),
+añadidas con el conversor) en **Android**, **PC Linux**, **PC Windows** y **Nintendo Switch 2** (como app homebrew), con micrófonos USB (hasta 4 jugadores),
 el micrófono del propio equipo, **celulares como micrófono** (app CantaMic) y **salas para cantar a distancia**,
 cada uno con su copia del juego, al estilo Just Dance Now.
 
 No se reconstruye el juego: corre el ejecutable original de tu volcado, con un emulador en PC y con
-[peanuts-native](https://github.com/igawa6/peanuts-native) en Android. Este repositorio solo tiene parches,
+[peanuts-native](https://github.com/igawa6/peanuts-native) en Android y Switch 2. Este repositorio solo tiene parches,
 scripts y documentación. **No contiene nada del juego ni claves**: cada persona necesita su copia del juego y las
 claves de su consola.
 
@@ -20,25 +20,31 @@ cd letssing-port
 ./constructor.sh
 ```
 
+**Descargas:** en las [versiones publicadas](https://github.com/leleletus/letssing-port/releases) están los programas ya compilados (app de
+Switch 2, app de Android, AppImage de Linux, zip de Windows y la app CantaMic para el celular). Ninguno lleva el juego dentro: las apps
+de Switch 2 y de Android necesitan además la carpeta del juego que el constructor hace con tu volcado, y las de PC leen tu volcado directamente.
+
 El **constructor** (interfaz gráfica) toma tu volcado (NSP) y tu `prod.keys`, te deja elegir las plataformas (Switch,
 Switch 2, PC Linux, PC Windows, Android, la app CantaMic, el servidor de salas), arma cada paquete con el mod y te dice
 dónde va cada cosa, incluidas tus canciones del conversor. Guía completa: [`docs/CONSTRUCTOR.md`](docs/CONSTRUCTOR.md).
 Uso diario (salas, micrófonos, celular): [`docs/GUIA_RAPIDA.md`](docs/GUIA_RAPIDA.md).
 
-## Estado (2026-12-09)
+## Estado (2026-12-31)
 
-Probado en equipos reales: Switch (Atmosphère), Galaxy S24 Ultra, PC Linux y el ejecutable de Windows bajo Wine. Detalle,
-casos y fallos corregidos: [`docs/09_SALAS_PRUEBAS.md`](docs/09_SALAS_PRUEBAS.md).
+Probado en equipos reales: Switch (Atmosphère), Switch 2 (kaiHEN), Galaxy S24 Ultra, PC Linux y el ejecutable de Windows bajo Wine.
+Detalle, casos y fallos corregidos: [`docs/09_SALAS_PRUEBAS.md`](docs/09_SALAS_PRUEBAS.md).
 
 | Plataforma | Cómo se instala | Estado |
 |---|---|---|
-| Android | APK + paquete del juego con el mod | **Funciona con el mod v10** (saltar intro/final, azar, CantaMic, salas, idioma): 60 FPS, salas por internet con la Switch, Feat. Canciones propias en `/sdcard/LetsSingSongs/dlc3`. Gama baja (6 GB): `docs/06_ANDROID_GAMA_BAJA.md`, sin probar en un equipo así |
-| PC Linux | AppImage | **Funciona** con el mod v10; salas con Switch y Android (tres consolas a la vez) |
-| PC Windows | zip (`LetsSing.bat`) | **Compilado** (MSYS2 en una VM) y probado bajo Wine con la GPU real: arranca, canciones propias, salas. Falta un PC con Windows real |
-| Switch 1 | mod en la SD | **Funciona el mod v10** en la consola: todo lo anterior, salas por internet, pausa común |
-| Switch 2 | kaiHEN (FW 23.0.1) | Compilado (variante de ganchos fijos); sin probar |
-| App CantaMic | APK (`mic/android/out/CantaMic.apk`, v2.3) | **Probada en un celular real**: micrófono del juego y salas por el servidor propio |
-| Servidor de salas | servidor propio (systemd `lsroom`, `room/deploy/`) | **Instalado**, TCP 47900 abierto en el router; 20 casos automáticos |
+| Switch 2 (app) | `peanuts.nro` + carpeta del juego en la SD; kaiHEN, solo firmware 23.0.1 | **Funciona**: unos 60 FPS, canciones con vídeo, canciones propias, CantaMic, salas. Se abre desde juegos de Switch 2 y de Switch 1 ([detalles](#switch-2)) |
+| Switch 1 | mod en la SD (Atmosphère) | **Funciona** con el mod v11: salas por internet, pausa común, modo sin conexión |
+| Android | APK + paquete del juego con el mod | **Funciona** (probado con el mod v10): 60 FPS, salas por internet con la Switch, Feat. Canciones propias en `/sdcard/LetsSingSongs/dlc3`. Gama baja (6 GB): `docs/06_ANDROID_GAMA_BAJA.md`, sin probar en un equipo así |
+| PC Linux | AppImage | **Funciona** (probado con el mod v10); salas con Switch y Android (tres consolas a la vez) |
+| PC Windows | zip (`LetsSing.bat`) | **Compilado** (MSYS2 en una VM) y probado solo bajo Wine con la GPU real: arranca, canciones propias, salas. Falta un PC con Windows real |
+| App CantaMic | APK (v2.4) | **Probada en un celular real** (v2.3): micrófono del juego y salas. La v2.4 solo cambia cómo se muestra el servidor público |
+| Servidor de salas | servidor propio (systemd `lsroom`, `room/deploy/`) | **Funciona**, TCP 47900; 23 casos automáticos |
+
+Los paquetes actuales llevan el mod v11. Está probado en la Switch 1 y en la Switch 2; en Android y PC la última prueba completa fue con el v10.
 
 ## Qué necesitas (todas las plataformas)
 
@@ -47,6 +53,28 @@ casos y fallos corregidos: [`docs/09_SALAS_PRUEBAS.md`](docs/09_SALAS_PRUEBAS.md
 2. `prod.keys` (y `title.keys`) de tu consola, para que el emulador o el importador lean el volcado.
 3. Micrófonos: el del equipo, micrófonos USB o adaptadores SingStar USB (`1415:0000`) con el interruptor en
    **modo SingStar** (en modo PS/Wii/Xbox se presentan como un micrófono mono Logitech y no sirven para dos jugadores).
+
+## Switch 2
+
+El juego corre como una app homebrew, sin emulador: su propio código, reescrito en tu PC por peanuts-native, sobre Vulkan
+([OunceVK](https://github.com/ouncebrew)). Necesita [kaiHEN](https://github.com/ouncebrew/kaiHEN), que solo existe para el **firmware 23.0.1**.
+
+1. En el constructor, elige **Switch 2 (NRO homebrew)**. Hace `2_Switch2_NRO/switch/peanuts/` con tu volcado: la app (`peanuts.nro`), los
+   ajustes (`env.txt`), tu juego con sus DLC (`game/aoc/3.nup`) y su código y shaders traducidos (`game/pack`). Unos 4 GB.
+2. Copia la carpeta `switch` a la raíz de la SD.
+3. En el menú HOME, mantén **R** y pulsa **A** sobre cualquier juego de 64 bits, sin soltar R hasta ver el menú homebrew. Abre
+   **Let's Sing (peanuts)**. Para salir, **HOME**.
+
+- **Qué juego sirve para abrir el menú homebrew:** uno de Switch 2 o de Switch 1; la app mide la memoria que recibe y se adapta.
+  Probados, cantando canciones: Nintendo Switch Sports Resort y Mario Kart 8 Deluxe. Sin probar todavía: Minecraft. Los juegos de 32 bits no sirven.
+- **Para actualizar,** cambia solo `peanuts.nro` por el de la [versión nueva](https://github.com/leleletus/letssing-port/releases): el
+  juego, tu partida y tus ajustes se quedan. Si una versión trae otra versión del mod, sus notas lo dicen, y entonces hay que rehacer y
+  copiar también `game/pack`.
+- **Canciones propias:** el contenido de la carpeta `romfs` del conversor va en `switch/peanuts/game/aoc3_overlay`.
+- **Panel de rendimiento** (para desarrollo, oculto): mantén **+** y **−** durante 1,5 segundos para mostrarlo u ocultarlo.
+
+**Límite conocido: un solo micrófono físico a la vez.** La consola le da a la app una sola entrada: el micrófono integrado, la toma de
+auriculares o el último micrófono USB conectado. Para más jugadores, usa **celulares con CantaMic** (hasta 4) o una **sala**.
 
 ## Android
 
@@ -98,12 +126,13 @@ Prueba local con la GPU real bajo Wine: `EMU=wine scripts/eden_letssing.sh` (usa
 
 ## Micrófonos
 
-| | Android | PC Linux | PC Windows | Switch 1 |
-|---|---|---|---|---|
-| Micrófono del equipo | sí | sí | previsto | — |
-| Un micrófono USB por jugador | sí, hasta 4 | sí, hasta 4 (en pruebas) | previsto | sí, hasta 4 (mod v6) |
-| Adaptador SingStar = 2 jugadores | **sí** | **sí** (en pruebas) | previsto | **no**: la consola mezcla sus dos entradas |
-| Dos adaptadores SingStar = 4 jugadores | con un hub **multi-TT** | sí (en pruebas) | previsto | no |
+| | Android | PC Linux | PC Windows | Switch 1 | Switch 2 (app) |
+|---|---|---|---|---|---|
+| Celulares con CantaMic | sí | sí | sí | sí | sí |
+| Micrófono del equipo | sí | sí | previsto | — | sí (integrado o toma de auriculares) |
+| Un micrófono USB por jugador | sí, hasta 4 | sí, hasta 4 (en pruebas) | previsto | sí, hasta 4 | **no: un solo micrófono físico a la vez**, el último conectado |
+| Adaptador SingStar = 2 jugadores | **sí** | **sí** (en pruebas) | previsto | **no**: la consola mezcla sus dos entradas | no |
+| Dos adaptadores SingStar = 4 jugadores | con un hub **multi-TT** | sí (en pruebas) | previsto | no | no |
 
 - **El juego asigna los jugadores**, igual que en la Switch: el primero que canta es el jugador 1, el siguiente el 2.
 - **Un micrófono por adaptador:** el canal sin micrófono queda en silencio y nunca toma un jugador.
@@ -115,12 +144,13 @@ Prueba local con la GPU real bajo Wine: `EMU=wine scripts/eden_letssing.sh` (usa
 
 ## Mods
 
-| | Switch 1 | PC | Android |
-|---|---|---|---|
-| Saltar intro y final, canción aleatoria, 4 micrófonos | sí | sí (la AppImage lo instala y lo actualiza) | sí (variante de ganchos fijos dentro del paquete) |
-| Celular como micrófono del juego y salas | sí | sí | sí |
-| Amigos de la sala como jugadores (voz dibujada y puntaje), Classic y Feat | sí | sí | sí |
-| Pausa común, azar de la sala, reconexión sola, elección de idioma (v10) | sí | sí | sí |
+| | Switch 1 | Switch 2 (app) | PC | Android |
+|---|---|---|---|---|
+| Saltar intro y final, canción aleatoria | sí | sí (dentro del paquete) | sí (la AppImage lo instala y lo actualiza) | sí (dentro del paquete) |
+| Celular como micrófono del juego y salas | sí | sí | sí | sí |
+| Amigos de la sala como jugadores (voz dibujada y puntaje), Classic y Feat | sí | sí | sí | sí |
+| Pausa común, azar de la sala, reconexión sola, elección de idioma (v10) | sí | sí | sí | sí |
+| Canción aleatoria en modo barajar y modo sin conexión (v11) | sí | sí | sí | sí |
 
 ## Celular como micrófono (CantaMic)
 
@@ -129,7 +159,7 @@ derecha, "Code appli") y recibe la voz por la red de la casa (`docs/05_COMPANION
 oficial; **con el mod v8 el código lo genera la propia consola** y CantaMic se conecta como un micrófono real del juego:
 el juego le asigna el jugador y su color, la pide cuando hace falta y la puntúa igual que un micrófono USB.
 
-1. Instalar `CantaMic.apk` en el celular (`mic/android/build.sh`). Celular y consola (o PC) en la misma Wi-Fi.
+1. Instalar `CantaMic.apk` en el celular (de las [versiones publicadas](https://github.com/leleletus/letssing-port/releases), o `mic/android/build.sh`). Celular y consola (o PC) en la misma Wi-Fi.
 2. Abrir el juego hasta el menú principal. En CantaMic, pestaña **Micrófono**, **Cantar**: encuentra el juego solo.
    Si no lo encuentra, **Elegir > Escribir el código del juego** con el número del menú (por ejemplo `48-570`).
 3. En la selección de jugadores, canta un "aaa" largo: el juego te asigna el siguiente jugador.
@@ -157,14 +187,20 @@ a la vez.
    todos comparten la numeración de la sala (quien la creó es el jugador 1 en todas las casas).
 7. La app muestra también el puntaje de cada jugador en vivo y, al final, el podio.
 
+La CantaMic de las versiones publicadas usa el **servidor público** del proyecto: no hay que escribir nada. Es un servidor pequeño en una casa,
+así que a veces puede no estar. Un grupo también puede alojar el suyo (el constructor hace el paquete) y escribir su dirección en **Ajustes**.
+El servidor reparte los nombres, canciones, puntajes y tono de la sala, nunca la voz grabada. Guarda un
+registro de actividad: nombres, códigos de sala, títulos de canciones y direcciones de conexión.
+
 Servidor: `room/lsroom_server.py` (TCP 47900, sin dependencias). Protocolo y detalles: `docs/04_MODO_DUO.md`.
 
 ## Pendiente
 
-1. Una partida real con amigos desde otra casa y otro proveedor de internet.
-2. Switch 2 (kaiHEN), Windows en un PC real, Android de 6 GB, micrófonos USB de nuevo (y un hub multi-TT en Android).
-3. HOME en la Switch congela el juego antes de que la pausa común llegue a los demás (ver `docs/09_SALAS_PRUEBAS.md`).
-4. APK de Android que importa el volcado sin la PC.
+1. Switch 2: más de un micrófono físico; Minecraft como juego para abrir el menú homebrew; aviso de versiones nuevas dentro de la app.
+2. Una partida real con amigos desde otra casa y otro proveedor de internet.
+3. Windows en un PC real, Android de 6 GB, micrófonos USB de nuevo (y un hub multi-TT en Android).
+4. HOME en la Switch congela el juego antes de que la pausa común llegue a los demás (ver `docs/09_SALAS_PRUEBAS.md`).
+5. APK de Android que importa el volcado sin la PC.
 
 Pruebas en equipos reales: `scripts/prueba_sala.sh` (sala Switch + celular con micrófonos simulados),
 `scripts/pc_a_sala.sh` (la PC en la sala), `scripts/resistencia.sh`, `scripts/grabar.sh`, `scripts/vigilar.sh`.
@@ -188,7 +224,7 @@ python3 scripts/lsconf.py ver                  # la configuración completa y de
 ```
 
 Los scripts de shell la cargan con `. scripts/lsenv.sh` (y `ls_need LS_SWITCH_IP ...` para lo que se descubre); los
-de Python con `import lsconf`. El servidor que CantaMic trae de fábrica es `LS_APP_SERVER` (se fija al compilar; vacío,
+de Python con `import lsconf`. El servidor que CantaMic usa de fábrica es `LS_APP_SERVER` (se fija al compilar y nunca se muestra en la app; vacío,
 cada usuario lo escribe en Ajustes).
 
 ## Compilar
@@ -200,9 +236,10 @@ Todo lo de terceros (Lichii, peanuts-native, zona horaria) se descarga en `third
 | Qué | Script | Notas |
 |---|---|---|
 | Todo, con interfaz | `./constructor.sh` | `docs/CONSTRUCTOR.md` |
-| Dependencias de terceros | `scripts/preparar_dependencias.sh [pc\|android]` | se puede repetir |
+| Dependencias de terceros | `scripts/preparar_dependencias.sh [pc\|android\|switch2]` | se puede repetir |
 | Kit de Windows | `scripts/kit_windows.sh` | luego `go.bat` en Windows |
 | Lichii (PC) con el parche de micrófonos | `scripts/build_lichii.sh` | `patches/lichii/`; unos 9 GB de RAM con 6 hilos |
+| App de Switch 2 (NRO) | `switch2/build.sh` en `third_party/peanuts-switch2-src` | `patches/peanuts-switch2/`; podman con la imagen ounce-devkit; ajustes en `profiles/switch2-nro/` |
 | APK de Android | `scripts/peanuts_apk.sh` | `patches/peanuts-native/`; perfil del juego en `profiles/` |
 | Paquete de shaders para Android | `scripts/peanuts_pack.sh` | necesita el `.nup` del juego |
 | Mod de la Switch | repositorio `letssing2026-skip-intro` | `./build.sh` |
@@ -216,3 +253,33 @@ Pruebas sin nadie en Lichii: `scripts/test_companion.sh` (micrófono del juego c
 Documentación: `docs/CONSTRUCTOR.md` (constructor), `docs/GUIA_RAPIDA.md` (uso), `docs/00_PLAN.md` (plan y avances), `docs/01_HALLAZGOS_RE.md` (cómo maneja el juego los
 micrófonos), `docs/03_MOD_ESTEREO_DOS_MICROS.md` (adaptador SingStar y límite de micrófonos), `docs/04_MODO_DUO.md`
 (salas), `docs/05_COMPANION_RE.md` (micrófono de celular del juego), `docs/06_ANDROID_GAMA_BAJA.md` (equipos de 6 GB).
+
+## Créditos
+
+Este proyecto se apoya en el trabajo de mucha gente. Gracias a todos.
+
+| Trabajo | De | Licencia | Para qué se usa |
+|---|---|---|---|
+| [peanuts-native](https://github.com/igawa6/peanuts-native) | igawa6 y sus [colaboradores](https://github.com/igawa6/peanuts-native#credits-and-license) | GPL-3.0 o posterior (MIT, con partes GPL, en el commit del que sale el parche de Android) | ejecuta el juego en Android y Switch 2 |
+| [Banana Native](https://git.eden-emu.dev/moceure/BananaNative) | moceure | ver su repositorio | peanuts-native se basa en él |
+| [nxnative](https://github.com/seedds/nxnative) | seedds | MIT | el origen de los dos |
+| [Lichii](https://github.com/zortos293/Lichii), y antes [Eden](https://git.eden-emu.dev/eden-emu/eden), Eglantine, yuzu y Sudachi | zortos293 y los autores de cada uno | GPL-3.0 o posterior | el emulador de las versiones de PC |
+| [libounce, OunceVK, kaiHEN y ounce-devkit](https://github.com/ouncebrew) | ouncebrew | ISC (libounce), GPL-2.0 (kaiHEN), MIT (ounce-devkit) | homebrew y Vulkan en Switch 2 (OunceVK se basa en NVK, de Mesa) |
+| [libnx](https://github.com/switchbrew/libnx) y [devkitPro](https://devkitpro.org) | switchbrew, devkitPro | ISC y otras | herramientas y bibliotecas de Switch |
+| [exlaunch](https://github.com/shadowninja108/exlaunch) | shadowninja108 | GPL-2.0 | la base del mod |
+| [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) | Atmosphère-NX | GPL-2.0 | carga el mod en Switch 1 |
+| [ultrastar2singIt](https://github.com/ratnapatka/ultrastar2singIt) | ratnapatka | ver su repositorio | el conversor de canciones es un fork suyo |
+| [Ryujinx](https://github.com/Ryubing/Ryujinx) (traductor de shaders) | Ryujinx Team y colaboradores | MIT | traduce los shaders, dentro de peanuts-native |
+| [tzdb_to_nx](https://git.crueter.xyz/misc/tzdb_to_nx) | crueter | ver su repositorio | zonas horarias para las versiones de PC |
+| [Mesa](https://mesa3d.org) (Turnip, NVK) | colaboradores de Mesa | MIT | drivers gráficos |
+| dav1d, libvpx, zstd, stb, FidelityFX FSR, libadrenotools, Noto Sans | VideoLAN, WebM, Meta, Sean Barrett, AMD, bylaws, Google | BSD, MIT, dominio público, OFL | dentro de los programas de arriba |
+
+peanuts-native lleva también trabajo de nx2android, Mistel, Eden Duo, lsfg-vk, ooz, Hokkaido, Anka Native y otros: su `README.md` y su
+`android/NOTICE.md` nombran a cada uno. Si tu trabajo está aquí y su crédito falta o está mal, abre un issue y se corrige.
+
+**Licencias.** Los programas de las versiones publicadas son GPL-3.0 o posterior en conjunto (apps de Switch 2 y Android, versiones de Linux
+y Windows). Su código fuente es el repositorio público de cada uno en el commit que dice `scripts/preparar_dependencias.sh`, más los parches de
+[`patches/`](patches/README.md). Los parches conservan la licencia del proyecto que cambian, y el mod es GPL-2.0.
+
+Let's Sing es una marca de sus dueños y Nintendo Switch es una marca de Nintendo. Este proyecto no tiene relación con ellos, y no lleva
+archivos del juego ni claves.

@@ -291,6 +291,42 @@ async def run(port):
     return passed
 
 
+async def limits(srv, port):
+    """Los topes por dirección de internet: los clientes de la prueba se hacen pasar por una de internet (RFC 5737)."""
+    done = []
+    srv.public_ip = lambda peer: '203.0.113.7'
+
+    def ok(text):
+        done.append(text)
+        print('ok ', text)
+
+    a = await Peer('Curioso', 'phone').connect(port)
+    for _ in range(srvmod.MAX_TRIES):
+        await a.send(t='join', code='ZZZZ')
+        await asyncio.sleep(0.03)
+    await a.wait('error', lambda m: m.get('code') == 'no_room')
+    await a.send(t='join', code='ZZZZ')
+    await a.wait('error', lambda m: 'demasiados' in m['msg'])
+    await a.send(t='create')
+    await a.wait('error', lambda m: 'demasiados' in m['msg'])
+    ok('quien prueba códigos o abre salas sin parar tiene que esperar')
+    srv.tries.clear()
+    await a.send(t='create')
+    await a.wait('joined')
+    ok('pasado el minuto puede volver a crear una sala')
+
+    others = [await Peer(f'P{i}').connect(port) for i in range(srvmod.MAX_PER_IP - 1)]
+    r, w = await asyncio.open_connection('127.0.0.1', port)
+    assert await asyncio.wait_for(r.read(), 3) == b'', 'una conexión de más se cierra'
+    w.close()
+    for p in [a, *others]:
+        await p.close()
+    await asyncio.sleep(0.3)
+    assert not srv.per_ip, 'al irse, la cuenta vuelve a cero'
+    ok('tope de conexiones por dirección, y se libera al irse')
+    return done
+
+
 async def main():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
@@ -301,6 +337,7 @@ async def main():
         srv.log = lambda text: None
     async with server:
         passed = await run(port)
+        passed += await limits(srv, port)
     print(f'PRUEBA OK ({len(passed)} casos)')
 
 

@@ -619,6 +619,12 @@ public class MainActivity extends Activity implements RoomClient.Listener {
         return s.isEmpty() ? DEFAULT_SERVER : s;
     }
 
+    /** El servidor que escribió el usuario; vacío si usa el de fábrica (su dirección no se muestra en la app). */
+    private String ownServer() {
+        String s = prefs.getString("server", "").trim();
+        return s.equals(DEFAULT_SERVER) ? "" : s;
+    }
+
     private int port() {
         return prefs.getInt("port", DEFAULT_PORT);
     }
@@ -817,10 +823,11 @@ public class MainActivity extends Activity implements RoomClient.Listener {
 
     @Override
     public void onConnection(boolean connected, String detail) {
-        if (roomConn != null) roomConn.setText(connected ? "Conectado al servidor" : detail);
+        if (roomConn != null) roomConn.setText(connected ? (ownServer().isEmpty() && !DEFAULT_SERVER.isEmpty() ? "Conectado al servidor público" : "Conectado al servidor") : detail);
         if (!connected && myCode.isEmpty() && detail.startsWith("Sin conexión") && roomHint != null) {
-            roomHint.setText("No pude conectar con el servidor " + server() + ". Revisa tu internet o el servidor en "
-                    + "Ajustes.");
+            roomHint.setText(ownServer().isEmpty()
+                    ? "No pude conectar con el servidor público de salas. Revisa tu internet o prueba más tarde."
+                    : "No pude conectar con el servidor " + ownServer() + ". Revisa tu internet o el servidor en Ajustes.");
         }
         updateHeader();
     }
@@ -1084,10 +1091,12 @@ public class MainActivity extends Activity implements RoomClient.Listener {
 
         LinearLayout s = Ui.cardColumn(this);
         s.addView(Ui.text(this, "Servidor de salas", 13, Ui.TEXT_DIM, true));
-        serverField = Ui.field(this, prefs.getString("server", DEFAULT_SERVER),
-                DEFAULT_SERVER.isEmpty() ? "nombre o IP del servidor" : DEFAULT_SERVER);
+        serverField = Ui.field(this, ownServer(),
+                DEFAULT_SERVER.isEmpty() ? "nombre o IP del servidor" : "Servidor público");
         serverField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         s.addView(serverField, Ui.matchWrap(this, 6));
+        if (!DEFAULT_SERVER.isEmpty()) s.addView(Ui.text(this, "Déjalo vacío para usar el servidor público, o escribe el de tu grupo.",
+                13, Ui.TEXT_DIM, false), Ui.matchWrap(this, 6));
         portField = Ui.field(this, String.valueOf(prefs.getInt("port", DEFAULT_PORT)), "47900");
         portField.setInputType(InputType.TYPE_CLASS_NUMBER);
         s.addView(portField, Ui.matchWrap(this, 8));

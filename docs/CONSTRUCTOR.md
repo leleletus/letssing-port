@@ -19,6 +19,7 @@ equipo y nunca van dentro de un paquete.
 | Destino | Qué hace falta en tu PC | Tiempo |
 |---|---|---|
 | Switch | nada si el mod ya está compilado; si no, devkitPro (devkitA64) | segundos |
+| Switch 2 (NRO homebrew) | podman, git, Python 3.14, cmake y un compilador de C, .NET SDK 10 y tu volcado | varias horas la primera vez; después, minutos |
 | Switch 2 (kaiHEN) | devkitPro y tu volcado (si la variante de ganchos fijos no está compilada) | minutos |
 | PC Linux | podman, git, curl | ~1 h la primera vez |
 | PC Windows | el zip ya compilado; si no hay, un Windows 10/11 (o una máquina virtual) para compilarlo una vez | ~2 h la primera vez |
@@ -66,8 +67,9 @@ pasos pesados (recomendado con 16 GB o menos) y los hilos de compilación. **Con
 `<salida>/LetsSing_v<versión>/`:
 
 ```
-1_Switch/            LetsSing2026_mod_v10_Switch.zip
+1_Switch/            LetsSing2026_mod_v11_Switch.zip
 2_Switch2_kaiHEN/    ..._Switch2_kaiHEN.zip y ..._ganchos_fijos_Atmosphere.zip
+2_Switch2_NRO/       switch/peanuts/ (peanuts.nro, env.txt, host_args.txt, game/ con tu juego preparado)
 3_PC_Linux/          LetsSing-PC-x86_64.AppImage
 4_PC_Windows/        LetsSing-PC-Windows.zip
 5_Android/           LetsSing-Android-peanuts.apk, env-normal.txt, env-gama-baja.txt, sdmc/
@@ -97,12 +99,19 @@ Acciones sobre tus equipos, solo cuando pulsas el botón:
 - **Canciones a la Switch** (ftpd abierto en la consola): sube a la SD solo las canciones que cambiaron.
 - **Buscar la Switch y el celular en la red** rellena la IP de la Switch y el dispositivo adb.
 
+## Actualizar la Switch 2 (NRO)
+
+La app y el juego preparado van separados. Para pasar a una versión nueva basta con cambiar `switch/peanuts/peanuts.nro` por el de la
+[versión publicada](https://github.com/leleletus/letssing-port/releases); no hace falta volver a construir ni copiar los varios GB del
+juego. Solo si las notas dicen que cambia el mod hay que construir otra vez y copiar `game/pack`.
+
 ## Dónde va cada cosa
 
 | Plataforma | Mod | Canciones (`0100EE4020D19003/romfs` del conversor) |
 |---|---|---|
 | Switch | zip en la raíz de la SD (`atmosphere/contents/0100EE4020D18000/exefs/`) | `atmosphere/contents/0100EE4020D19003/romfs` |
 | Switch 2 (kaiHEN, FW 23.0.1) | zip de kaiHEN en la raíz de la SD | `kaihen/contents/0100EE4020D19003/romfs` |
+| Switch 2 (NRO, FW 23.0.1) | dentro de `game/pack`; se copia la carpeta `switch` a la raíz de la SD | `switch/peanuts/game/aoc3_overlay` (el contenido de `romfs`) |
 | PC Linux | lo instala el AppImage solo | `~/.local/share/lichii/load/0100EE4020D19003/canciones/romfs` |
 | PC Windows | ya viene en el zip | `LetsSing-PC\user\load\0100EE4020D19003\canciones\romfs` |
 | Android | dentro del paquete del juego | `/sdcard/LetsSingSongs/dlc3/` (lo lee por `DM_AOC_OVERLAY` del archivo de ajustes) |
@@ -115,7 +124,7 @@ En PC y Android, la primera vez: claves y firmware de tu consola desde el menú 
 ```
 python3 builder/letssing_builder.py --revisar
 python3 builder/letssing_builder.py --cli --juego "<carpeta del juego>" --keys ~/.switch/prod.keys \
-        --destinos switch,switch2,pc_linux,pc_windows,android,cantamic,servidor \
+        --destinos switch,switch2,switch2_nro,pc_linux,pc_windows,android,cantamic,servidor \
         --salida <carpeta> --canciones <salida del conversor>
 ```
 
@@ -129,5 +138,7 @@ interfaz se recuerda en `~/.config/letssing-port/constructor.json`. Ver la secci
 ## Licencias
 
 El constructor no redistribuye nada del juego. Los programas que compila son software libre: Lichii (GPL-3, fork de
-Eden/yuzu) y peanuts-native (MIT); sus fuentes y nuestros parches (`patches/`) son públicos. Si compartes un paquete
-de PC o Android con otra persona, compártelo junto con esas fuentes y sin tus claves ni tu volcado.
+Eden/yuzu) y peanuts-native (GPL-3); sus fuentes y nuestros parches (`patches/`) son públicos. Si compartes un programa
+de PC, Android o Switch 2 con otra persona, compártelo junto con esas fuentes y sin tus claves ni tu volcado. La carpeta
+`game` de la Switch 2, el `.nup` y los paquetes de Android salen de tu juego: **no se comparten**. Los créditos de todos los
+proyectos están en el [README](../README.es.md#créditos).

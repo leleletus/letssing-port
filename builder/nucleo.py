@@ -36,6 +36,8 @@ DESTINOS = {
     'switch': ('Switch (Atmosphère)', 'El mod en un zip para la raíz de la SD. No necesita el volcado.'),
     'switch2': ('Switch 2 (kaiHEN) y Switch sin main.npdm',
                 'La variante de ganchos fijos del mod. Se compila con el volcado (exefs de la actualización).'),
+    'switch2_nro': ('Switch 2 (NRO homebrew)', 'El juego como app del hbmenu (kaiHEN), hecho con tu volcado. No hace falta '
+                    'instalar el juego en la consola.'),
     'pc_linux': ('PC Linux (AppImage)', 'Lichii con los parches y el mod. Se compila en un contenedor (podman, ~1 h).'),
     'pc_windows': ('PC Windows', 'Con el zip ya compilado se arma al momento; si no, se prepara el kit para compilarlo '
                                  'en un Windows (go.bat).'),
@@ -223,13 +225,13 @@ def requisitos(destino) -> list[Requisito]:
         r.append(Requisito(_mod_listo('dist') or _devkitpro(),
                            'mod compilado' if _mod_listo('dist') else 'mod: se compila con devkitPro',
                            'instala devkitPro (devkitA64 y switch-tools) o pon el mod compilado en ' + str(mod / 'dist')))
-    if destino in ('switch2', 'android'):
+    if destino in ('switch2', 'switch2_nro', 'android'):
         listo = _mod_listo('dist-static')
         r.append(Requisito(listo or _devkitpro(),
                            'mod de ganchos fijos compilado' if listo else 'mod de ganchos fijos: se compila con '
                                                                           'devkitPro y el exefs de tu volcado',
                            'instala devkitPro o pon el mod compilado en ' + str(mod / 'dist-static')))
-    if (destino == 'switch2' and not _mod_listo('dist-static')) or destino == 'android':
+    if (destino == 'switch2' and not _mod_listo('dist-static')) or destino in ('android', 'switch2_nro'):
         r.append(Requisito(_cmd('cmake') and (_cmd('cc') or _cmd('gcc') or _cmd('clang')),
                            'cmake y un compilador de C (importador de peanuts)', 'instala cmake y gcc o clang'))
         r.append(Requisito(_python314() is not None, 'Python 3.14 o más nuevo (peanuts)', 'instala python3.14'))
@@ -242,6 +244,10 @@ def requisitos(destino) -> list[Requisito]:
                            'sin zip de Windows: se arma el kit y se compila en un Windows con go.bat (una vez)'))
         if not zip_ok:
             r.append(Requisito(_cmd('git') and _cmd('curl') and _cmd('zstd'), 'git, curl y zstd', 'instálalos'))
+    if destino == 'switch2_nro':
+        r.append(Requisito(_cmd('podman'), 'podman (compila el NRO en el contenedor ounce-devkit)', 'instala podman'))
+        r.append(Requisito(_cmd('git'), 'git', 'instala git'))
+        r.append(Requisito(_cmd('dotnet'), '.NET SDK (traduce los shaders)', 'instala dotnet-sdk 10'))
     if destino == 'android':
         r.append(Requisito(_cmd('dotnet'), '.NET SDK (traduce los shaders)', 'instala dotnet-sdk 10'))
         r.append(Requisito(_java_home() is not None, 'Java 21 (JDK)', 'instala java-21-openjdk o define JAVA_HOME'))
@@ -255,8 +261,15 @@ def requisitos(destino) -> list[Requisito]:
     return r
 
 
+def ruta_nup() -> Path:
+    """El juego importado; si ya está, no hacen falta ni el volcado ni las claves."""
+    return Path(lsconf.get('LS_PEANUTS_WORK')).expanduser() / f"Let's Sing 2026 [{TITLE}][v{UPDATE_VERSION}].nup"
+
+
 def necesita_volcado(destinos) -> bool:
-    return any(d in destinos for d in ('android',)) or ('switch2' in destinos and not _mod_listo('dist-static'))
+    if ruta_nup().is_file():
+        return False
+    return any(d in destinos for d in ('android', 'switch2_nro')) or ('switch2' in destinos and not _mod_listo('dist-static'))
 
 
 # ------------------------------------------------------------------------------------------------ ejecución
@@ -370,8 +383,15 @@ class Constructor:
         self.log('compilando el mod (devkitPro)...')
         self.cmd(['bash', self.mod / 'build.sh'], cwd=self.mod)
 
+    @staticmethod
+    def peanuts():
+        """La copia de peanuts con el importador: la de Android o, si solo se hizo Switch 2, la suya."""
+        tp = ROOT / 'third_party'
+        s2 = tp / 'peanuts-switch2-src'
+        return s2 if s2.is_dir() and not (tp / 'peanuts-native').is_dir() else tp / 'peanuts-native'
+
     def importador(self):
-        pn = ROOT / 'third_party' / 'peanuts-native'
+        pn = self.peanuts()
         exe = pn / 'peanuts' / '.build' / 'nximport' / 'nximport_cli'
         if not exe.is_file():
             self.log('compilando el importador de peanuts (nximport_cli)...')
@@ -382,7 +402,7 @@ class Constructor:
 
     def nup(self):
         """El juego importado (.nup, sin comprimir) en LS_PEANUTS_WORK; se reutiliza si ya existe."""
-        out = self.work / f"Let's Sing 2026 [{TITLE}][v{UPDATE_VERSION}].nup"
+        out = ruta_nup()
         if out.is_file():
             self.log(f'juego ya importado: {out}')
             return out
@@ -414,7 +434,7 @@ class Constructor:
         if _mod_listo('dist-static'):
             self.log(f'mod de ganchos fijos ya compilado en {self.mod / "dist-static"}')
             return
-        if not (ROOT / 'third_party' / 'peanuts-native').is_dir():
+        if not self.peanuts().is_dir():
             self.cmd(['bash', ROOT / 'scripts' / 'preparar_dependencias.sh', 'android'])
         exefs = self.exefs()
         self.log('compilando el mod de ganchos fijos con el exefs de tu volcado...')
@@ -443,6 +463,49 @@ class Constructor:
         self.zip_dir(s, d / f'LetsSing2026_mod_v{VERSION}_ganchos_fijos_Atmosphere.zip', 'atmosphere')
         shutil.rmtree(tmp, ignore_errors=True)
         self.hechos.append(('switch2', 'zip de kaiHEN y zip de ganchos fijos para Atmosphère'))
+
+    @staticmethod
+    def enlazar(src: Path, dst: Path):
+        """Enlace duro si se puede (los archivos del juego pesan varios GB); si no, copia."""
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.unlink(missing_ok=True)
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
+
+    def destino_switch2_nro(self):
+        self.cmd(['bash', ROOT / 'scripts' / 'preparar_dependencias.sh', 'switch2'])
+        self.paso_mod_estatico()
+        nup = self.nup()
+        s = self.mod / 'dist-static' / 'atmosphere'
+        pn = ROOT / 'third_party' / 'peanuts-switch2-src'
+        py = ROOT / '.venv-peanuts' / 'bin' / 'python'
+        pack = self.work / f'{TITLE}-work' / 'switch2-pack'
+        self.log('preparando el paquete de Switch 2 con el mod (código y shaders; la primera vez puede tardar horas)...')
+        self.cmd([py, pn / 'peanuts' / 'scripts' / 'peanuts_build.py', nup, '--',
+                  '--out', pack, '--modules', 'main,subsdk0,sdk,subsdk9',
+                  '--mod-exefs', f'subsdk9={s / "contents" / TITLE / "exefs" / "subsdk9"}',
+                  '--mod-patches', f'main={s / "exefs_patches" / "letssing_mod"}'],
+                 cwd=pn, env={'PATH': f'{ROOT / ".venv-peanuts" / "bin"}:{os.environ.get("PATH", "")}',
+                              'PEANUTS_DOTNET_SDK': shutil.which('dotnet') or ''}, pesado=True)
+        self.log('compilando el NRO (contenedor ounce-devkit)...')
+        self.cmd(['sh', pn / 'switch2' / 'build.sh'], cwd=pn, env={'GAME': TITLE, 'JOBS': self.op.hilos, 'PYTHON': py},
+                 pesado=True)
+        d = self.carpeta('2_Switch2_NRO') / 'switch' / 'peanuts'
+        for sub in ('game/aoc', 'game/aoc3_overlay', 'game/fonts', 'save', 'temp', 'root', 'sdmc'):
+            (d / sub).mkdir(parents=True, exist_ok=True)
+        shutil.copy2(pn / 'switch2' / 'peanuts.nro', d / 'peanuts.nro')
+        for f in ('env.txt', 'host_args.txt'):
+            shutil.copy2(ROOT / 'profiles' / 'switch2-nro' / f, d / f)
+        shutil.copy2(pn / 'dm' / 'third_party' / 'fonts' / 'NotoSans-Regular-subset.ttf', d / 'game' / 'fonts' / 'standard.ttf')
+        shutil.rmtree(d / 'game' / 'pack', ignore_errors=True)      # solo enlaces o copias de esta carpeta de salida
+        for f in sorted(pack.rglob('*')):
+            rel = f.relative_to(pack)
+            if f.is_file() and not any(p.startswith('.') for p in rel.parts):   # .mod-src: solo lo usa el empaquetador
+                self.enlazar(f, d / 'game' / 'pack' / rel)
+        self.enlazar(nup, d / 'game' / 'aoc' / '3.nup')             # el mismo archivo es el juego y su DLC 3
+        self.hechos.append(('switch2_nro', 'copia la carpeta switch a la raíz de la SD y abre "Let\'s Sing (peanuts)"'))
 
     def destino_pc_linux(self):
         self.paso_mod()
@@ -534,7 +597,7 @@ class Constructor:
 
     # ---- todo
 
-    ORDEN = ('switch', 'switch2', 'pc_linux', 'pc_windows', 'android', 'cantamic', 'servidor')
+    ORDEN = ('switch', 'switch2', 'switch2_nro', 'pc_linux', 'pc_windows', 'android', 'cantamic', 'servidor')
 
     def construir(self):
         """Arma los destinos elegidos en orden. Devuelve (hechos, pendientes, fallos)."""

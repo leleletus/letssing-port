@@ -20,6 +20,15 @@ COMO = {
     'switch2': f"""- **Switch 2 con kaiHEN** (solo firmware 23.0.1): descomprime `..._Switch2_kaiHEN.zip` en la raíz de la SD
   (crea `kaihen/contents/...` y `kaihen/exefs_patches/...`).
 - **Switch 1 sin `main.npdm`**: el zip `..._ganchos_fijos_Atmosphere.zip` es la misma variante para Atmosphère.""",
+    'switch2_nro': """Para una Switch 2 con **kaiHEN** (solo firmware 23.0.1). El juego no se instala: es una app del hbmenu.
+1. Copia la carpeta `switch` a la **raíz de la SD** (queda `switch/peanuts/`; son varios GB).
+2. En el menú HOME, mantén **R** y pulsa **A** sobre cualquier juego de 64 bits, sin soltar R hasta ver el hbmenu.
+   Vale un juego de Switch 2 o de Switch 1.
+3. Abre **Let's Sing (peanuts)**. Para salir, **HOME**.
+- **+ y − durante 1,5 s**: muestra u oculta el panel de rendimiento (fps, núcleos, memoria).
+- **Micrófonos**: la consola solo da **uno físico a la vez** (el integrado, la toma de auriculares o el último USB que
+  conectes). Los demás jugadores, con CantaMic o en una sala.
+- Para actualizar basta con cambiar `peanuts.nro`; si la versión nueva trae otro mod, cambia también `game/pack`.""",
     'pc_linux': """Dale permiso de ejecución a `LetsSing-PC-x86_64.AppImage` y ábrelo. La primera vez, en su menú:
 **Herramientas > Instalar claves** (tu `prod.keys`) e **Instalar firmware** (el de tu consola); después
 **Archivo > Agregar carpeta de juegos** con tu Let's Sing 2026 (juego, actualización y DLC). El mod se instala solo.
@@ -39,7 +48,8 @@ perfil `env-gama-baja.txt`).
 2. En la app, elige el driver **Turnip** (el de Qualcomm de serie se cierra al compilar shaders).
 3. Permite el micrófono. Los micrófonos USB piden permiso uno por uno al conectarlos.""",
     'cantamic': """Instala el APK en cada celular que se vaya a usar como micrófono o para las salas. Para las salas a
-distancia, en **Ajustes** de la app va el servidor de salas (nombre o IP que te pasó quien lo aloja).""",
+distancia, la CantaMic publicada ya usa el servidor público; si compilas la tuya o tu grupo tiene servidor propio, su dirección
+va en **Ajustes**.""",
     'servidor': """Solo si vas a alojar salas: `deploy.sh <host>` instala `lsroom_server.py` como servicio (systemd) en
 un equipo Linux tuyo; luego abre el puerto **TCP 47900** en el router hacia ese equipo y pasa tu dominio o IP pública a
 tus amigos (va en Ajustes de CantaMic). Para probar en casa basta con `python3 lsroom_server.py`.""",
@@ -54,6 +64,7 @@ como un DLC más; hace falta tener el DLC `{SONGS_DLC}`). Dónde va ese `romfs`:
 | Plataforma | Dónde | Cómo |
 |---|---|---|
 | Switch / Switch 2 | `atmosphere/contents/{SONGS_DLC}/romfs` en la SD | botón "Canciones a la Switch" (FTP con ftpd abierto) o `tools/pasar_a_switch.sh <ip>:5000` del conversor |
+| Switch 2 (NRO) | `switch/peanuts/game/aoc3_overlay` en la SD | copia dentro el contenido de la carpeta `romfs` del parche |
 | PC Linux | `~/.local/share/lichii/load/{SONGS_DLC}/canciones/romfs` | botón "Instalar en este PC" (un enlace: se actualiza solo) |
 | PC Windows | `LetsSing-PC\\user\\load\\{SONGS_DLC}\\canciones\\romfs` | copia la carpeta `romfs` del parche |
 | Android | `/sdcard/LetsSingSongs/dlc3/` | botón "Enviar al celular", o `adb push --sync <romfs>/. /sdcard/LetsSingSongs/dlc3/` |
@@ -84,7 +95,8 @@ def escribir_leeme(c, fallos):
     lines = [f'# Let\'s Sing 2026 · v{VERSION} ({date.today().isoformat()})', '',
              'Hecho con el constructor de letssing-port a partir de tu propio volcado. Mod: ' + MOD_URL, '',
              FUNCIONES, '']
-    carpetas = {'switch': '1_Switch', 'switch2': '2_Switch2_kaiHEN', 'pc_linux': '3_PC_Linux',
+    carpetas = {'switch': '1_Switch', 'switch2': '2_Switch2_kaiHEN', 'switch2_nro': '2_Switch2_NRO',
+                'pc_linux': '3_PC_Linux',
                 'pc_windows': '4_PC_Windows', 'android': '5_Android', 'cantamic': '6_CantaMic_celular',
                 'servidor': '7_Servidor_salas'}
     for k in c.ORDEN:

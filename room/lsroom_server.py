@@ -52,6 +52,7 @@ Uso: lsroom_server.py [--port 47900] [--auto-start-all-ready] [--verbose]
 """
 import argparse
 import asyncio
+import ipaddress
 import itertools
 import json
 import secrets
@@ -63,6 +64,9 @@ MAX_GAMES = 8               # juegos por sala (cada uno con hasta 4 jugadores)
 MAX_PHONES = 16
 MAX_CLIENTS = 400
 MAX_ROOMS = 200
+MAX_PER_IP = 40             # conexiones de una misma dirección de internet (las de la red local no cuentan)
+MAX_TRIES = 30              # códigos equivocados y salas nuevas por minuto y dirección: nadie adivina salas ajenas ni llena el servidor
+MAX_PENDING = 256 * 1024    # bytes sin recoger: quien no lee sus mensajes se desconecta (no llena la memoria)
 EMPTY_ROOM_KEEP_S = 600
 IDLE_TIMEOUT_S = 45         # sin ningún mensaje (los clientes mandan ping cada 2 s)
 MAX_LINE = 8192
@@ -81,7 +85,8 @@ def clean(text, n):
 class Client:
     ids = itertools.count(1)
 
-    def __init__(self, writer):
+    def __init__(self, writer, ip=''):
+        self.ip = ip
         self.id = f'c{next(Client.ids)}'
         self.writer = writer
         self.kind = 'game'
@@ -103,6 +108,9 @@ class Client:
             return
         try:
             self.writer.write((json.dumps(msg, ensure_ascii=False, separators=(',', ':')) + '\n').encode())
+            if self.writer.transport.get_write_buffer_size() > MAX_PENDING:
+                self.closed = True
+                self.writer.transport.abort()
         except (ConnectionError, RuntimeError):
             self.closed = True
 
@@ -165,9 +173,36 @@ class Server:
         self.clients = set()
         self.auto_start = auto_start
         self.verbose = verbose
+        self.per_ip = {}            # dirección de internet -> conexiones abiertas
+        self.tries = {}             # dirección -> [minuto, códigos equivocados + salas nuevas]
 
     def log(self, text):
         print(time.strftime('%H:%M:%S ') + text, flush=True)
+
+    # --- límites por dirección ---
+
+    @staticmethod
+    def public_ip(peer):
+        """La dirección de internet del cliente, o '' si es de la red local (sin límites)."""
+        try:
+            ip = ipaddress.ip_address(peer[0])
+        except (TypeError, ValueError, IndexError):
+            return ''
+        return '' if ip.is_private or ip.is_loopback else str(ip)
+
+    def too_many_tries(self, c, count=False):
+        if not c.ip:
+            return False
+        minute = int(time.monotonic() // 60)
+        if len(self.tries) > 1000:
+            self.tries = {k: v for k, v in self.tries.items() if v[0] == minute}
+        entry = self.tries.get(c.ip)
+        if entry is None or entry[0] != minute:
+            entry = [minute, 0]
+        if count:
+            entry[1] += 1
+            self.tries[c.ip] = entry
+        return entry[1] >= MAX_TRIES
 
     # --- salas ---
 
@@ -189,15 +224,20 @@ class Server:
         if not code:
             c.send({'t': 'error', 'msg': 'falta el código de la sala'})
             return None
+        if self.too_many_tries(c):
+            c.send({'t': 'error', 'msg': 'demasiados intentos, espera un minuto'})
+            return None
         r = self.rooms.get(code)
         if r is None:
             if not create_if_missing:
+                self.too_many_tries(c, count=True)
                 c.send({'t': 'error', 'code': 'no_room', 'msg': f'no existe la sala {code}'})
                 return None
             self.gc_rooms()
             if len(self.rooms) >= MAX_ROOMS:
                 c.send({'t': 'error', 'msg': 'el servidor está lleno, prueba más tarde'})
                 return None
+            self.too_many_tries(c, count=True)
             r = self.rooms[code] = Room(code)
             self.log(f'sala {code} abierta por {c.name} ({c.kind})')
         return r
@@ -218,6 +258,10 @@ class Server:
         r.broadcast(r.info())
 
     def create(self, c):
+        if self.too_many_tries(c):
+            c.send({'t': 'error', 'msg': 'demasiados intentos, espera un minuto'})
+            return
+        self.too_many_tries(c, count=True)
         self.gc_rooms()
         if len(self.rooms) >= MAX_ROOMS:
             c.send({'t': 'error', 'msg': 'el servidor está lleno, prueba más tarde'})
@@ -419,10 +463,15 @@ class Server:
         if len(self.clients) >= MAX_CLIENTS:
             writer.close()
             return
-        c = Client(writer)
+        ip = self.public_ip(writer.get_extra_info('peername'))
+        if ip and self.per_ip.get(ip, 0) >= MAX_PER_IP:
+            writer.close()
+            return
+        c = Client(writer, ip)
         self.clients.add(c)
-        peer = writer.get_extra_info('peername')
-        self.log(f'{c.id} conectado desde {peer[0] if peer else "?"}')
+        if ip:
+            self.per_ip[ip] = self.per_ip.get(ip, 0) + 1
+        self.log(f'{c.id} conectado' + (f' desde {ip or "la red local"}' if self.verbose else ''))
         window, count = time.monotonic(), 0
         try:
             while True:
@@ -454,6 +503,10 @@ class Server:
         finally:
             c.closed = True
             self.clients.discard(c)
+            if ip:
+                self.per_ip[ip] -= 1
+                if not self.per_ip[ip]:
+                    del self.per_ip[ip]
             self.leave_room(c)
             writer.close()
             self.log(f'{c.id} ({c.name}) se fue')

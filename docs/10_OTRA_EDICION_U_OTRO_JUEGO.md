@@ -131,7 +131,7 @@ Fases y estado en `third_party/peanuts-switch2/peanuts-docs/SWITCH2.md`; lo apre
     (tirones de 40-75 ms) → entregarlo a ritmo fijo de 10 ms por micro (`HZ_MIC_PACE`).
 - **Lo que queda** cuando la CPU ya sobra: el desfase entre el reloj de vsync del host (60,000 Hz fijo) y la pantalla real.
 - **Donante del hbmenu:** decide memoria, reserva del sistema, hilos y servicios. Un donante de Switch 2 grande y reciente es lo seguro;
-  uno de Switch 1 puede no tener reserva del sistema (el port muere al mapear memoria) o tener un límite de hilos bajo.
+  uno de Switch 1 da unos 6 GB y puede no tener reserva del sistema. El port se adapta solo a los dos casos: probado en la consola el 31-12 con Mario Kart 8 Deluxe (sin reserva; máximo 3,6 de 6,2 GB, 60 fps de mediana).
 - **Programas de prueba en la consola:** solo escritura a fichero. Nada de `consoleInit` ni sesiones de vi o nvdrv: dejaron la imagen de
   la consola en negro hasta un reinicio.
 - **Micrófonos:** audin:u da a un homebrew una sola entrada (la del último aparato enchufado) y usb:hs no es accesible: para varios

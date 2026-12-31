@@ -7,10 +7,12 @@ Para ti y para quien cante contigo. Cada uno necesita su copia de **Let's Sing 2
 | Si juegas en... | Instala |
 |---|---|
 | **Switch** (con Atmosphère) | El mod: descomprime `letssing2026_saltar_intro.zip` en la raíz de la SD |
+| **Switch 2** (con kaiHEN, firmware 23.0.1) | La carpeta `switch` que hace el constructor, en la raíz de la SD. Se abre desde el menú homebrew (R + A sobre un juego) |
 | **PC Linux** | `LetsSing-PC-x86_64.AppImage` (ya trae el mod). Ábrelo, agrega tus claves, el firmware y el juego |
 | **Celular** (todos) | `CantaMic.apk` (permite instalar apps de fuera de la tienda cuando lo pida) |
 
-En CantaMic, pestaña **Ajustes**: escribe tu nombre (lo verán tus amigos). El servidor ya viene puesto.
+En CantaMic, pestaña **Ajustes**: escribe tu nombre (lo verán tus amigos). Las salas usan el **servidor público** sin tocar
+nada; si tu grupo tiene uno propio, escribe ahí su dirección.
 
 Si el juego aparece en otro idioma: **Opciones > Idioma > Español** dentro del juego (se guarda).
 
@@ -50,6 +52,7 @@ Puedes apagar la pantalla del celular: sigue funcionando. Si suena bajo, sube el
 
 | Pasa esto | Prueba |
 |---|---|
+| En la Switch 2 solo funciona un micrófono | Es un límite conocido: la consola da uno físico a la vez (el integrado, la toma de auriculares o el último USB conectado). Los demás jugadores, con el celular (CantaMic) o en una sala |
 | CantaMic no encuentra el juego | Misma Wi-Fi; el juego en el menú principal; escribe el código a mano |
 | En el menú sale "Generar código (R)" | El código caduca si ningún celular se conecta en un rato. No hace falta pulsar R: cuando CantaMic busca la consola, el juego genera uno nuevo solo |
 | El menú dice que no hay conexión o no sale el código | La consola necesita internet aceptado (Ajustes de la consola > Internet) |

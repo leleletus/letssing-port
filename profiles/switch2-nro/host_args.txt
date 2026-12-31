@@ -1,0 +1,1 @@
+/switch/peanuts/game/pack main subsdk0 sdk subsdk9
