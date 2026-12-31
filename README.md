@@ -65,8 +65,16 @@ The game runs as a homebrew app, with no emulator: its own code, rewritten on yo
 3. On the HOME menu, hold **R** and press **A** on any 64-bit game, without letting go of R until the homebrew menu shows. Open
    **Let's Sing (peanuts)**. Leave with **HOME**.
 
-- **Which game opens the homebrew menu:** a Switch 2 or a Switch 1 game; the app measures the memory it gets and adapts.
-  Tested, playing songs: Nintendo Switch Sports Resort and Mario Kart 8 Deluxe. Not tested yet: Minecraft. 32-bit games do not work.
+- **Which game opens the homebrew menu:** any 64-bit game, from Switch 2 or Switch 1. The app measures the memory it gets and adapts,
+  also when the game leaves no reserved system memory. 32-bit games do not work.
+
+  | Game that opens the menu | Console it is for | Memory | Result |
+  |---|---|---|---|
+  | Nintendo Switch Sports Resort | Switch 2 | about 9 GB, with reserved system memory | **Works** (tested with an earlier build) |
+  | Mario Kart 8 Deluxe, **with its update 4.0 or later** | Switch 1 | about 6.8 GB, **no reserved system memory** | **Works**, about 60 FPS |
+  | Minecraft | Switch 1 | about 6.8 GB, 16 MB reserved | Not tested with this version |
+
+  **Mario Kart 8 Deluxe needs its update installed:** the update is what turns it into a 64-bit game. Up to version 3.0.3 it is 32-bit and does not work.
 - **To update,** replace only `peanuts.nro` with the one from the new [release](https://github.com/leleletus/letssing-port/releases):
   the game, your save and your settings stay. If a release brings a new version of the mod, its notes say so, and `game/pack` has to
   be built and copied again too.

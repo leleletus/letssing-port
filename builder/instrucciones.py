@@ -23,7 +23,8 @@ COMO = {
     'switch2_nro': """Para una Switch 2 con **kaiHEN** (solo firmware 23.0.1). El juego no se instala: es una app del hbmenu.
 1. Copia la carpeta `switch` a la **raíz de la SD** (queda `switch/peanuts/`; son varios GB).
 2. En el menú HOME, mantén **R** y pulsa **A** sobre cualquier juego de 64 bits, sin soltar R hasta ver el hbmenu.
-   Vale un juego de Switch 2 o de Switch 1.
+   Vale un juego de Switch 2 (probado: Nintendo Switch Sports Resort) o de Switch 1 (probado: Mario Kart 8 Deluxe con su
+   actualización 4.0 o posterior, que lo convierte a 64 bits; sin ella no sirve).
 3. Abre **Let's Sing (peanuts)**. Para salir, **HOME**.
 - **+ y − durante 1,5 s**: muestra u oculta el panel de rendimiento (fps, núcleos, memoria).
 - **Micrófonos**: la consola solo da **uno físico a la vez** (el integrado, la toma de auriculares o el último USB que
