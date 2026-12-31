@@ -16,6 +16,8 @@ cp "$LS_ROOT/windows/go.bat" "$LS_ROOT/windows/build.sh" "$K/"
 rm -rf "$K/payload"; cp -r "$LS_ROOT/windows/payload" "$K/payload"
 E=$K/payload/user/load/0100EE4020D18000/letssing_mod/exefs; mkdir -p "$E"
 cp "$MOD/subsdk9" "$MOD/main.npdm" "$LS_ROOT/mods_pc/max_mics/exefs/"*.ips "$E/"
+# Actualización: con LS_APP_UPDATE_REPO (quien publica las versiones), el paquete sabe su versión y dónde buscar la siguiente
+[ -z "${LS_APP_UPDATE_REPO:-}" ] || printf 'repo=%s\r\nversion=%s\r\n' "$LS_APP_UPDATE_REPO" "$(tr -d '[:space:]' < "$LS_ROOT/RELEASE")" > "$K/payload/update.txt"
 # la fuente solo se vuelve a empaquetar si cambió algo en Lichii o en la zona horaria
 if [ ! -f "$K/src.tar.zst" ] || [ -n "$(find "$L/src" "$L/CMakeLists.txt" "$TZ" -newer "$K/src.tar.zst" -print -quit)" ]; then
   echo "empaquetando la fuente de Lichii..."

@@ -81,7 +81,7 @@ def defaults():
     d['LS_WIN_ZIP'] = str(Path(d['LS_OUT_DIR']) / 'build' / 'kit-windows' / 'out' / 'LetsSing-PC-Windows.zip')
     d['LS_WIN_PKG'] = str(cache / 'LetsSing-PC')
     d['LS_WINEPREFIX'] = str(cache / 'wineprefix')
-    for k in ('LS_DEPLOY_HOST', 'LS_APP_SERVER', 'LS_SWITCH_FTPD_CMD', 'LS_CONVERTER_DIR', 'LS_SONGS_DIR'):
+    for k in ('LS_DEPLOY_HOST', 'LS_APP_SERVER', 'LS_APP_UPDATE_REPO', 'LS_SWITCH_FTPD_CMD', 'LS_CONVERTER_DIR', 'LS_SONGS_DIR'):
         d[k] = ''
     return d
 

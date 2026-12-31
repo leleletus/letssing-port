@@ -3,6 +3,9 @@ rem Let's Sing PC para Windows: Lichii con los parches de letssing-port (micróf
 rem Wi-Fi, red encendida) y el mod (saltar intro y final, canción aleatoria, CantaMic, salas, idioma).
 setlocal
 cd /d "%~dp0"
+rem Version nueva: se busca al abrir; si se acepta, se cambian los archivos (nunca "user") y se abre ya la nueva.
+rem Todo en una linea: este mismo archivo puede cambiar mientras tanto.
+if not "%~1"=="nuevo" if exist actualizar.ps1 (powershell -NoProfile -ExecutionPolicy Bypass -File actualizar.ps1 & if errorlevel 10 (start "" "%~f0" nuevo & exit))
 rem Microfonos: cada micro USB o celular (receptor LSMIC) al conectarlo; sin ninguno, el integrado.
 set EDEN_MICS=auto
 rem Let's Sing crea sus micrófonos cuando cambia la lista: se anuncian 30 s después de la primera consulta.

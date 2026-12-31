@@ -24,6 +24,10 @@ rm -rf "$W/mod" && mkdir -p "$W/mod/letssing_mod/exefs"
 cp "$MOD/subsdk9" "$MOD/main.npdm" "$W/mod/letssing_mod/exefs/"
 cp "$P/mods_pc/max_mics/exefs/"*.ips "$W/mod/letssing_mod/exefs/"
 
+# Actualización: con LS_APP_UPDATE_REPO (quien publica las versiones), el AppImage sabe su versión y dónde buscar la siguiente
+cp "$A/actualizar.sh" "$W/mod/"; rm -f "$W/mod/update.txt"
+[ -z "${LS_APP_UPDATE_REPO:-}" ] || printf 'repo=%s\nversion=%s\n' "$LS_APP_UPDATE_REPO" "$(tr -d '[:space:]' < "$P/RELEASE")" > "$W/mod/update.txt"
+
 podman run --rm --memory=10g --memory-swap=12g \
   -v "$SRC":/src:Z -v "$TZ":/tz:ro,Z -v "$W":/w:Z -v "$A":/a:ro,Z -v "$OUT":/out:Z \
   -e JOBS="${JOBS:-6}" lsport-appimage bash -c '
@@ -39,7 +43,7 @@ ninja -C /w/build -j$JOBS lichii eden-cli
 strip /w/build/bin/lichii /w/build/bin/eden-cli
 rm -rf /w/appdir && mkdir -p /w/appdir/usr/bin /w/appdir/usr/share/letssing
 cp /w/build/bin/nx2_switches.txt /w/appdir/usr/bin/ 2>/dev/null || true
-cp -r /w/mod/letssing_mod /w/appdir/usr/share/letssing/
+cp -r /w/mod/. /w/appdir/usr/share/letssing/
 sed -e "s/^Name=.*/Name=Let'"'"'s Sing PC/" -e "s/^Comment=.*/Comment=Lichii con micrófonos automáticos para Let'"'"'s Sing/" \
   /src/dist/io.github.zortos293.lichii.desktop > /w/io.github.zortos293.lichii.desktop
 cp /src/dist/lichii.png /w/io.github.zortos293.lichii.png

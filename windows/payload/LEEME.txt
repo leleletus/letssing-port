@@ -16,4 +16,5 @@ Primera vez:
 5. Doble clic en el juego.
 
 Siempre abre el juego con LetsSing.bat (activa los micrófonos automáticos).
-Para actualizar: descomprime la versión nueva encima de esta carpeta; tu partida y tus claves en "user" se conservan.
+Para actualizar: al abrir LetsSing.bat se busca la última versión en GitHub (si hay internet) y te pregunta si la quieres; la baja,
+la comprueba y la instala. Tu partida, tus claves y tus ajustes en "user" se conservan. Para que no busque: borra update.txt.

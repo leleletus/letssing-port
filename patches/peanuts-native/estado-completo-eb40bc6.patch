@@ -1,5 +1,5 @@
 diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
-index 93f6022..db0d298 100644
+index 93f60226..db0d2987 100644
 --- a/android/app/src/main/AndroidManifest.xml
 +++ b/android/app/src/main/AndroidManifest.xml
 @@ -3,6 +3,7 @@
@@ -21,7 +21,7 @@ index 93f6022..db0d298 100644
      </application>
  </manifest>
 diff --git a/android/app/src/main/cpp/nxlaunch.c b/android/app/src/main/cpp/nxlaunch.c
-index 89b870c..59acc89 100644
+index 89b870c8..59acc896 100644
 --- a/android/app/src/main/cpp/nxlaunch.c
 +++ b/android/app/src/main/cpp/nxlaunch.c
 @@ -37,6 +37,10 @@ void nxhost_env_changed(void);
@@ -49,7 +49,7 @@ index 89b870c..59acc89 100644
      (void)cls; if (!nxhost_input_device_added) return -1;
      char *n = name ? jstr(env, name) : NULL; int p = nxhost_input_device_added(device, n, labelled); free(n); return p;
 diff --git a/android/app/src/main/java/dev/nxnative/android/GameActivity.java b/android/app/src/main/java/dev/nxnative/android/GameActivity.java
-index 2deaa88..100474b 100644
+index 2deaa888..100474b4 100644
 --- a/android/app/src/main/java/dev/nxnative/android/GameActivity.java
 +++ b/android/app/src/main/java/dev/nxnative/android/GameActivity.java
 @@ -1121,6 +1121,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
@@ -78,7 +78,7 @@ index 2deaa88..100474b 100644
          resumedNow = true;   // also before the start: start() can come after the first onResume (the readiness check), and hostSetup() then starts the sensors
          if (!started) return;
 diff --git a/android/app/src/main/java/dev/nxnative/android/Native.java b/android/app/src/main/java/dev/nxnative/android/Native.java
-index 5cfc21f..d29af75 100644
+index 5cfc21fd..d29af756 100644
 --- a/android/app/src/main/java/dev/nxnative/android/Native.java
 +++ b/android/app/src/main/java/dev/nxnative/android/Native.java
 @@ -44,6 +44,9 @@ final class Native {
@@ -91,9 +91,50 @@ index 5cfc21f..d29af75 100644
  
      static native void deviceRemoved(int device);
  
+diff --git a/android/app/src/main/java/dev/nxnative/android/UpdateCheck.java b/android/app/src/main/java/dev/nxnative/android/UpdateCheck.java
+index 9b4bd749..ef98e447 100644
+--- a/android/app/src/main/java/dev/nxnative/android/UpdateCheck.java
++++ b/android/app/src/main/java/dev/nxnative/android/UpdateCheck.java
+@@ -192,6 +192,7 @@ final class UpdateCheck {
+         for (Asset a : r.assets) {
+             if (a == null || a.name == null || a.url == null) continue;
+             if (!a.name.toLowerCase(Locale.ROOT).endsWith(".apk") || !allowedAsset(a.url, r.source)) continue;
++            if (a.name.toLowerCase(Locale.ROOT).startsWith("cantamic")) continue;   // letssing-port's releases also carry the phone microphone app
+             if (BAD_DIGEST.equals(sha256(a.digest))) continue;
+             return a;
+         }
+diff --git a/android/app/src/main/java/dev/nxnative/android/Updater.java b/android/app/src/main/java/dev/nxnative/android/Updater.java
+index 144c310f..06cf606e 100644
+--- a/android/app/src/main/java/dev/nxnative/android/Updater.java
++++ b/android/app/src/main/java/dev/nxnative/android/Updater.java
+@@ -107,12 +107,15 @@ final class Updater {
+ 
+     static final String PEANUTS_REPO = "igawa6/peanuts-native";   // PEANUTS: where the Peanuts app's releases are published
+ 
++    static final String LETSSING_REPO = "leleletus/letssing-port";   // where the Let's Sing app (dev.nxnative.android.lstest) is published
++
+     /** The sources this app asks, in order: UpdateCheck.SOURCES in the release app, those update.txt names in a test app (none without it) */
+     static List<UpdateCheck.Source> sources(Context c) {
+         if (BuildConfig.NX_LIVE) return UpdateCheck.SOURCES;
+         java.util.Map<String, String> o = override(c);
+         List<UpdateCheck.Source> l = new ArrayList<>();
+         if (o.isEmpty() && !BuildConfig.NX_PEANUTS_ID.isEmpty() && BuildConfig.APPLICATION_ID.equals("dev.nxnative.android.peanuts")) { l.add(UpdateCheck.github(PEANUTS_REPO)); return l; }   // PEANUTS: official APKs update the standard package; side-by-side builds need update.txt
++        if (o.isEmpty() && BuildConfig.APPLICATION_ID.equals("dev.nxnative.android.lstest")) { l.add(UpdateCheck.github(LETSSING_REPO)); return l; }   // the Let's Sing app: its releases carry this APK, signed with the same key
+         if (o.containsKey("repo")) l.add(UpdateCheck.github(o.get("repo")));
+         if (o.containsKey("forgejo")) l.add(UpdateCheck.forgejo(o.get("forgejo")));
+         if (o.containsKey("url")) {
+@@ -426,7 +429,7 @@ final class Updater {
+         if (!a.getPackageManager().canRequestPackageInstalls()) {
+             pending = apk;
+             new PadFocus.Builder(a).setTitle("Allow installs")
+-                    .setMessage("To install the update, allow Peanuts Native to install apps (\"Install unknown apps\"), then come back.")   // PEANUTS: rebrand
++                    .setMessage("To install the update, allow this app to install apps (\"Install unknown apps\"), then come back.")   // PEANUTS: rebrand
+                     .setPositiveButton("Open settings", (d, w) -> a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.getPackageName()))))
+                     .setNegativeButton("Cancel", (d, w) -> { pending = null; apk.delete(); })
+                     .setCancelable(false).show();
 diff --git a/android/app/src/main/java/dev/nxnative/android/UsbAttach.java b/android/app/src/main/java/dev/nxnative/android/UsbAttach.java
 new file mode 100644
-index 0000000..5fbc79a
+index 00000000..5fbc79ad
 --- /dev/null
 +++ b/android/app/src/main/java/dev/nxnative/android/UsbAttach.java
 @@ -0,0 +1,13 @@
@@ -112,7 +153,7 @@ index 0000000..5fbc79a
 +}
 diff --git a/android/app/src/main/java/dev/nxnative/android/UsbMics.java b/android/app/src/main/java/dev/nxnative/android/UsbMics.java
 new file mode 100644
-index 0000000..7863dbe
+index 00000000..7863dbe7
 --- /dev/null
 +++ b/android/app/src/main/java/dev/nxnative/android/UsbMics.java
 @@ -0,0 +1,177 @@
@@ -294,7 +335,7 @@ index 0000000..7863dbe
 +    private static int u24(byte[] b, int o) { return (b[o] & 0xff) | (b[o + 1] & 0xff) << 8 | (b[o + 2] & 0xff) << 16; }
 +}
 diff --git a/android/app/src/main/java/dev/peanuts/build/GameEnv.java b/android/app/src/main/java/dev/peanuts/build/GameEnv.java
-index b3df2fe..5a1744d 100644
+index b3df2fee..5a1744d1 100644
 --- a/android/app/src/main/java/dev/peanuts/build/GameEnv.java
 +++ b/android/app/src/main/java/dev/peanuts/build/GameEnv.java
 @@ -108,6 +108,49 @@ public final class GameEnv {
@@ -348,7 +389,7 @@ index b3df2fe..5a1744d 100644
      static String without(String text, String key, String value) {
          String t = text == null ? "" : text;
 diff --git a/android/app/src/main/java/dev/peanuts/ui/Library.java b/android/app/src/main/java/dev/peanuts/ui/Library.java
-index d55d8f1..37d81e8 100644
+index d55d8f16..37d81e84 100644
 --- a/android/app/src/main/java/dev/peanuts/ui/Library.java
 +++ b/android/app/src/main/java/dev/peanuts/ui/Library.java
 @@ -76,6 +76,7 @@ import java.util.function.Predicate;
@@ -386,7 +427,7 @@ index d55d8f1..37d81e8 100644
              a.requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFY);
 diff --git a/android/app/src/main/res/xml/usb_mic_filter.xml b/android/app/src/main/res/xml/usb_mic_filter.xml
 new file mode 100644
-index 0000000..00b6444
+index 00000000..00b6444f
 --- /dev/null
 +++ b/android/app/src/main/res/xml/usb_mic_filter.xml
 @@ -0,0 +1,8 @@
@@ -400,14 +441,14 @@ index 0000000..00b6444
 +</resources>
 diff --git a/dm/games/0100EE4020D18000/bf_want.tsv b/dm/games/0100EE4020D18000/bf_want.tsv
 new file mode 100644
-index 0000000..54caeb8
+index 00000000..54caeb85
 --- /dev/null
 +++ b/dm/games/0100EE4020D18000/bf_want.tsv
 @@ -0,0 +1 @@
 +# generated
 diff --git a/dm/games/0100EE4020D18000/game.tsv b/dm/games/0100EE4020D18000/game.tsv
 new file mode 100644
-index 0000000..c1ae18e
+index 00000000..c1ae18ed
 --- /dev/null
 +++ b/dm/games/0100EE4020D18000/game.tsv
 @@ -0,0 +1,36 @@
@@ -449,7 +490,7 @@ index 0000000..c1ae18e
 +shader_note	Let's Sing 2026 shaders (provisional profile)
 diff --git a/dm/games/0100EE4020D18000/patches.py b/dm/games/0100EE4020D18000/patches.py
 new file mode 100644
-index 0000000..a36eb42
+index 00000000..a36eb42a
 --- /dev/null
 +++ b/dm/games/0100EE4020D18000/patches.py
 @@ -0,0 +1,17 @@
@@ -472,7 +513,7 @@ index 0000000..a36eb42
 +]
 diff --git a/dm/games/0100EE4020D18000/pso_manifest.tsv b/dm/games/0100EE4020D18000/pso_manifest.tsv
 new file mode 100644
-index 0000000..4620515
+index 00000000..4620515f
 --- /dev/null
 +++ b/dm/games/0100EE4020D18000/pso_manifest.tsv
 @@ -0,0 +1,2 @@
@@ -480,14 +521,14 @@ index 0000000..4620515
 +# Provisional profile: empty until recorded on the Mac (DM_PSO_MANIFEST=off DM_PSO_RECORD).
 diff --git a/dm/games/0100EE4020D18000/pso_pairs.tsv b/dm/games/0100EE4020D18000/pso_pairs.tsv
 new file mode 100644
-index 0000000..ccd0445
+index 00000000..ccd04457
 --- /dev/null
 +++ b/dm/games/0100EE4020D18000/pso_pairs.tsv
 @@ -0,0 +1 @@
 +# kind: evidence  supplemental vertex / pixel shader pairs (BAHS program variations and legacy Unity pass-input covers) for vertex output padding and the pipeline prebuild (generated by dm/gfx/tools/shader_split.py, do not edit): vertex key <TAB> pixel key
 diff --git a/dm/games/0100EE4020D18000/shader_facts.tsv b/dm/games/0100EE4020D18000/shader_facts.tsv
 new file mode 100644
-index 0000000..eefa65a
+index 00000000..eefa65a9
 --- /dev/null
 +++ b/dm/games/0100EE4020D18000/shader_facts.tsv
 @@ -0,0 +1,590 @@
@@ -1083,7 +1124,7 @@ index 0000000..eefa65a
 +ffb3d7c5e67ea581	{"local":[64,1,1],"shared":0}
 diff --git a/dm/games/0100EE4020D18000/shader_map.tsv b/dm/games/0100EE4020D18000/shader_map.tsv
 new file mode 100644
-index 0000000..d9f11e7
+index 00000000..d9f11e73
 --- /dev/null
 +++ b/dm/games/0100EE4020D18000/shader_map.tsv
 @@ -0,0 +1,10173 @@
@@ -11262,7 +11303,7 @@ index 0000000..d9f11e7
 +ps_main.bin	28	pixel	8b33eec4eb5543f0	main#RAW@0x8838160
 diff --git a/dm/games/0100EE4020D18000/shader_map.tsv.conflicts.tsv b/dm/games/0100EE4020D18000/shader_map.tsv.conflicts.tsv
 new file mode 100644
-index 0000000..35c1b4d
+index 00000000..35c1b4d2
 --- /dev/null
 +++ b/dm/games/0100EE4020D18000/shader_map.tsv.conflicts.tsv
 @@ -0,0 +1,2 @@
@@ -11270,7 +11311,7 @@ index 0000000..35c1b4d
 +dm_ctl_sha16	chosen_pc	class	candidates	records
 diff --git a/dm/games/0100EE4020D18000/shader_pairs.tsv b/dm/games/0100EE4020D18000/shader_pairs.tsv
 new file mode 100644
-index 0000000..acef3b0
+index 00000000..acef3b08
 --- /dev/null
 +++ b/dm/games/0100EE4020D18000/shader_pairs.tsv
 @@ -0,0 +1,4763 @@
@@ -16038,7 +16079,7 @@ index 0000000..acef3b0
 +fffab199c6e757f3	789da3fd648606fb
 +ffffad805298da88	44fa305876a72e82
 diff --git a/dm/host/android/input_android.c b/dm/host/android/input_android.c
-index 3d4f505..b3b810e 100644
+index 3d4f5053..b3b810e6 100644
 --- a/dm/host/android/input_android.c
 +++ b/dm/host/android/input_android.c
 @@ -585,6 +585,9 @@ static void suspend_apply(const char *why) {
@@ -16052,7 +16093,7 @@ index 3d4f505..b3b810e 100644
          if (peanuts_lifecycle) peanuts_lifecycle(1);   // PEANUTS: the companion runtime learns of the pause after the game is told to stop (its mailbox epoch, its tick)
          cpu_line(why);
 diff --git a/dm/host/hle.h b/dm/host/hle.h
-index 19f2314..595d256 100644
+index 19f23144..595d2561 100644
 --- a/dm/host/hle.h
 +++ b/dm/host/hle.h
 @@ -21,6 +21,7 @@ uint64_t now_ns(void);
@@ -16065,7 +16106,7 @@ index 19f2314..595d256 100644
  extern void (*dm_core_excl_release)(void);    // gives back what the calling thread holds: hle_thread.c calls it at the thread's SVCs and when it enters a native HLE wait
 diff --git a/dm/host/hle_audin.c b/dm/host/hle_audin.c
 new file mode 100644
-index 0000000..1878b71
+index 00000000..1878b71b
 --- /dev/null
 +++ b/dm/host/hle_audin.c
 @@ -0,0 +1,650 @@
@@ -16720,7 +16761,7 @@ index 0000000..1878b71
 +HLE_FORCE("_ZN2nn5audio22GetAudioInChannelCountEPKNS0_7AudioInE", "recording channel count", int, h_ai_Ch, const void *g) { (void)g; return 2; }
 +HLE_FORCE("_ZN2nn5audio22GetAudioInSampleFormatEPKNS0_7AudioInE", "recording sample format", int, h_ai_Fmt, const void *g) { (void)g; return AI_FMT_PCM16; }
 diff --git a/dm/host/hle_audio.c b/dm/host/hle_audio.c
-index a389990..9dc5e53 100644
+index a3899907..9dc5e534 100644
 --- a/dm/host/hle_audio.c
 +++ b/dm/host/hle_audio.c
 @@ -708,29 +708,7 @@ HLE_FORCE("_ZN2nn5audio25GetReleasedAudioOutBufferEPNS0_8AudioOutE", "get a play
@@ -16755,7 +16796,7 @@ index a389990..9dc5e53 100644
  // ---------- SDK 21's OutputStream (Xenoblade Chronicles 2's Switch 2 Edition, SDK 21.4.4) ----------
  enum { OS_NONE = 0, OS_STOPPED = 1, OS_STARTED = 2, OS_FLOAT = 5, OS_PCM16 = 2 };
 diff --git a/dm/host/hle_fs.c b/dm/host/hle_fs.c
-index 3240237..dc6247f 100644
+index 3240237d..dc6247fa 100644
 --- a/dm/host/hle_fs.c
 +++ b/dm/host/hle_fs.c
 @@ -767,7 +767,18 @@ HLE_FORCE("_ZN2nn2fs17MountAddOnContentEPKciPvm", "fsp-srv; add-on content → D
@@ -16798,7 +16839,7 @@ index 3240237..dc6247f 100644
  }
 diff --git a/dm/host/hle_lan.c b/dm/host/hle_lan.c
 new file mode 100644
-index 0000000..a31db81
+index 00000000..a31db81e
 --- /dev/null
 +++ b/dm/host/hle_lan.c
 @@ -0,0 +1,390 @@
@@ -17193,7 +17234,7 @@ index 0000000..a31db81
 +}
 +void dm_lan_freeaddrinfo(void *p) { for (bsd_addrinfo *a = p, *n; a; a = n) { n = a->next; free(a); } }
 diff --git a/dm/host/hle_net.c b/dm/host/hle_net.c
-index d5b4571..af086f2 100644
+index d5b45710..af086f28 100644
 --- a/dm/host/hle_net.c
 +++ b/dm/host/hle_net.c
 @@ -6,6 +6,17 @@
@@ -17446,7 +17487,7 @@ index d5b4571..af086f2 100644
 +}
 +// PEANUTS end
 diff --git a/dm/host/hle_offline.c b/dm/host/hle_offline.c
-index 50ba958..a6cfd41 100644
+index 50ba9589..a6cfd412 100644
 --- a/dm/host/hle_offline.c
 +++ b/dm/host/hle_offline.c
 @@ -65,32 +65,40 @@ enum { SK_ENETDOWN = 50, SK_EAI_FAIL = 4 };
@@ -17518,7 +17559,7 @@ index 50ba958..a6cfd41 100644
  HLE_FORCE("_ZN2nn4nifm18GetCurrentIpConfigEPNS0_10Ipv4ConfigEPiPNS0_10Ipv6ConfigES3_ii", "offline: no IP configuration (SDK 21 overload)", Result, h_nifm_IpCfg21,
            void *v4, int *n4, void *v6, int *n6, int c4, int c6) { (void)v4; (void)v6; (void)c4; (void)c6; if (n4) *n4 = 0; if (n6) *n6 = 0; return RES_FAIL; }
 diff --git a/dm/host/hle_thread.c b/dm/host/hle_thread.c
-index 8069b1f..aaf1a56 100644
+index 8069b1f9..aaf1a56a 100644
 --- a/dm/host/hle_thread.c
 +++ b/dm/host/hle_thread.c
 @@ -207,6 +207,9 @@ void dm_thread_service_request(void) {
@@ -17532,7 +17573,7 @@ index 8069b1f..aaf1a56 100644
      thr_t *t = pthread_getspecific(g_keythr);
      if (!t) return;
 diff --git a/dm/host/tests/Makefile b/dm/host/tests/Makefile
-index b824e7e..2d1a9e3 100644
+index b824e7e0..2d1a9e3b 100644
 --- a/dm/host/tests/Makefile
 +++ b/dm/host/tests/Makefile
 @@ -16,7 +16,7 @@ GAME_H = ../gen/$(GAME)/game_profile.h
@@ -17568,7 +17609,7 @@ index b824e7e..2d1a9e3 100644
  	$(CLANG) -O1 -g -Wall -Wno-unused-function -D__ANDROID__ -D__aarch64__ -Istub_aaudio -I.. $(GINC) -o $@ t_audio_feed.c -lpthread
  .PHONY: audio-feed
 diff --git a/dm/host/tests/stub_aaudio/aaudio/AAudio.h b/dm/host/tests/stub_aaudio/aaudio/AAudio.h
-index 0cedbeb..0f9f15a 100644
+index 0cedbebf..0f9f15a6 100644
 --- a/dm/host/tests/stub_aaudio/aaudio/AAudio.h
 +++ b/dm/host/tests/stub_aaudio/aaudio/AAudio.h
 @@ -24,3 +24,10 @@ int32_t AAudioStream_getBufferCapacityInFrames(AAudioStream *); int32_t AAudioSt
@@ -17584,7 +17625,7 @@ index 0cedbeb..0f9f15a 100644
 +int32_t AAudioStream_getXRunCount(AAudioStream *);
 diff --git a/dm/host/tests/t_audin.c b/dm/host/tests/t_audin.c
 new file mode 100644
-index 0000000..6ad24e8
+index 00000000..6ad24e8d
 --- /dev/null
 +++ b/dm/host/tests/t_audin.c
 @@ -0,0 +1,245 @@
@@ -17835,7 +17876,7 @@ index 0000000..6ad24e8
 +}
 diff --git a/dm/host/tests/t_lan.c b/dm/host/tests/t_lan.c
 new file mode 100644
-index 0000000..60fdcb8
+index 00000000..60fdcb86
 --- /dev/null
 +++ b/dm/host/tests/t_lan.c
 @@ -0,0 +1,105 @@
@@ -17945,7 +17986,7 @@ index 0000000..60fdcb8
 +    return 0;
 +}
 diff --git a/docs/env_switches.tsv b/docs/env_switches.tsv
-index 75cfa40..e594846 100644
+index 75cfa400..e5948461 100644
 --- a/docs/env_switches.tsv
 +++ b/docs/env_switches.tsv
 @@ -43,6 +43,8 @@ DM_CHEATS_ON	switch	Comma-separated cheat names turned on at launch, besides the

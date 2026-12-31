@@ -46,6 +46,23 @@ Detalle, casos y fallos corregidos: [`docs/09_SALAS_PRUEBAS.md`](docs/09_SALAS_P
 
 Los paquetes actuales llevan el mod v11. Está probado en la Switch 1 y en la Switch 2; en Android y PC la última prueba completa fue con el v10.
 
+## Actualizaciones automáticas
+
+Desde la **v11.1.0**, cada app busca una versión nueva al abrirse, te pregunta, la baja, comprueba su SHA-256 y la instala.
+Sin conexión no cambia nada: la app se abre como siempre.
+
+| App | Qué pasa cuando aceptas | Tus datos |
+|---|---|---|
+| Switch 2 (`peanuts.nro`) | cambia el NRO de la SD; si una versión también cambia el mod, sus notas lo dicen y hay que rehacer `game/pack` | `game` y `user` no se tocan |
+| Android (juego) y CantaMic | Android te pide confirmar la instalación (la primera vez, también el permiso de instalar desde esa app) | se conservan |
+| Linux (AppImage) | cambia el archivo AppImage y abre el nuevo | se conservan en `~/.local/share/lichii` |
+| Windows (`LetsSing.bat`) | copia los archivos nuevos sobre la carpeta | `user` se conserva; dentro solo cambia el mod |
+
+- **Si vienes de la v11.0.0 o anterior,** baja la v11.1.0 a mano una vez; después ya es automático.
+- La búsqueda solo pregunta a GitHub por la última versión de este repositorio. No envía datos tuyos ni de tus juegos.
+- Para apagarla: `HZ_UPDATE=0` en `env.txt` (Switch 2), `LETSSING_UPDATE=0` (Linux) o borrar `update.txt` (Windows).
+- Si compilas las apps tú, no buscan versiones, salvo que pongas `LS_APP_UPDATE_REPO` en `config.env`.
+
 ## Qué necesitas (todas las plataformas)
 
 1. Tu volcado del juego: base `0100EE4020D18000`, actualización **v131072** (versión 0.2.0) y, si los tienes, los DLC.
@@ -204,7 +221,7 @@ Servidor: `room/lsroom_server.py` (TCP 47900, sin dependencias). Protocolo y det
 
 ## Pendiente
 
-1. Switch 2: más de un micrófono físico; Minecraft como juego para abrir el menú homebrew; aviso de versiones nuevas dentro de la app.
+1. Switch 2: más de un micrófono físico; Minecraft como juego para abrir el menú homebrew.
 2. Una partida real con amigos desde otra casa y otro proveedor de internet.
 3. Windows en un PC real, Android de 6 GB, micrófonos USB de nuevo (y un hub multi-TT en Android).
 4. HOME en la Switch congela el juego antes de que la pausa común llegue a los demás (ver `docs/09_SALAS_PRUEBAS.md`).

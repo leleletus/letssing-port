@@ -11,6 +11,10 @@ rm -rf out && mkdir -p out/classes out/dex out/res out/gen/dev/letssing/mic
 # Servidor de salas de fábrica: LS_APP_SERVER de config.env (vacío = cada usuario lo escribe en Ajustes)
 E=../../scripts/lsenv.sh; [ -f "$E" ] && . "$E"
 APP_SERVER=${LS_APP_SERVER:-}
+# Repositorio de GitHub (dueño/nombre) donde la app busca versiones nuevas: LS_APP_UPDATE_REPO; vacío = no busca. Android solo acepta la
+# versión nueva si lleva la misma firma, así que solo sirve en la app de quien publica ese repositorio.
+UPDATE_REPO=${LS_APP_UPDATE_REPO:-}
+[[ "$UPDATE_REPO" =~ ^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)?$ ]] || { echo "LS_APP_UPDATE_REPO no válido: $UPDATE_REPO"; exit 1; }
 [[ "$APP_SERVER" =~ ^[A-Za-z0-9.:-]*$ ]] || { echo "LS_APP_SERVER no válido: $APP_SERVER"; exit 1; }
 cat > out/gen/dev/letssing/mic/BuildInfo.java <<JAVA
 package dev.letssing.mic;
@@ -18,6 +22,7 @@ package dev.letssing.mic;
 /** Generado por build.sh: no editar. */
 final class BuildInfo {
     static final String DEFAULT_SERVER = "$APP_SERVER";
+    static final String UPDATE_REPO = "$UPDATE_REPO";
     private BuildInfo() {}
 }
 JAVA

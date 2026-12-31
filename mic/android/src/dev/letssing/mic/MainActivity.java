@@ -154,6 +154,13 @@ public class MainActivity extends Activity implements RoomClient.Listener {
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2);
         }
+        AppUpdate.onStart(this);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        AppUpdate.resume(this);
     }
 
     @Override
@@ -1110,18 +1117,13 @@ public class MainActivity extends Activity implements RoomClient.Listener {
         l.addView(m, Ui.matchWrap(this, 14));
 
         l.addView(Ui.button(this, "Guardar", Ui.ACCENT, v -> saveSettings()), Ui.matchWrap(this, 16));
-        TextView about = Ui.text(this, "CantaMic " + version() + "\nMicrófono: UDP 47800/47801 en tu Wi-Fi. "
+        if (AppUpdate.enabled()) {
+            l.addView(Ui.button(this, "Buscar versión nueva", Ui.ACCENT_2, v -> AppUpdate.check(this, true)), Ui.matchWrap(this, 10));
+        }
+        TextView about = Ui.text(this, "CantaMic " + AppUpdate.version(this) + "\nMicrófono: UDP 47800/47801 en tu Wi-Fi. "
                 + "Salas: TCP " + DEFAULT_PORT + ". Vínculo con la consola: UDP 47810.", 13, Ui.TEXT_DIM, false);
         l.addView(about, Ui.matchWrap(this, 18));
         return scroller(l);
-    }
-
-    private String version() {
-        try {
-            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-        } catch (Exception e) {
-            return "";
-        }
     }
 
     private void saveSettings() {

@@ -46,6 +46,23 @@ Details, cases and fixed bugs: [`docs/09_SALAS_PRUEBAS.md`](docs/09_SALAS_PRUEBA
 
 The current packages carry mod v11. It was tested on the Switch 1 and the Switch 2; on Android and PC the last full test was with v10.
 
+## Automatic updates
+
+From **v11.1.0** on, every app looks for a new version when it opens, asks you, downloads it, checks its SHA-256 and installs it.
+Without a connection nothing changes: the app opens as usual.
+
+| App | What happens when you accept | Your data |
+|---|---|---|
+| Switch 2 (`peanuts.nro`) | it replaces the NRO on the SD; if a release also changes the mod, its notes say so and `game/pack` must be rebuilt | `game` and `user` are not touched |
+| Android (game) and CantaMic | Android asks you to confirm the installation (the first time, also to allow installs from that app) | kept |
+| Linux (AppImage) | it replaces the AppImage file and opens the new one | kept in `~/.local/share/lichii` |
+| Windows (`LetsSing.bat`) | it copies the new files over the folder | `user` is kept; only the mod inside it changes |
+
+- **Coming from v11.0.0 or earlier,** download v11.1.0 by hand once; after that it is automatic.
+- The check only asks GitHub for the latest release of this repository. It sends no data about you or your games.
+- To turn it off: `HZ_UPDATE=0` in `env.txt` (Switch 2), `LETSSING_UPDATE=0` (Linux), or delete `update.txt` (Windows).
+- If you build the apps yourself they do not check, unless you set `LS_APP_UPDATE_REPO` in `config.env`.
+
 ## What you need (all platforms)
 
 1. Your game dump: base `0100EE4020D18000`, update **v131072** (version 0.2.0) and, if you have them, the DLC.
@@ -204,7 +221,7 @@ Server: `room/lsroom_server.py` (TCP 47900, no dependencies). Protocol and detai
 
 ## Pending
 
-1. Switch 2: more than one physical microphone; Minecraft as the game that opens the homebrew menu; an update notice inside the app.
+1. Switch 2: more than one physical microphone; Minecraft as the game that opens the homebrew menu.
 2. A real session with friends from another house and another internet provider.
 3. Windows on a real PC, 6 GB Android, USB microphones again (and a multi-TT hub on Android).
 4. HOME on the Switch freezes the game before the shared pause reaches the others (see `docs/09_SALAS_PRUEBAS.md`).
