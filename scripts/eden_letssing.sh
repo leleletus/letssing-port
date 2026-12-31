@@ -21,7 +21,10 @@ if [[ "${EMU:-eden}" == lichii-src ]]; then   # Lichii compilado aquí con el pa
   EDEN=$P/third_party/lichii/build/bin/eden-cli; CFG=$P/pc-test/lichii-config; DATA=$P/pc-test/lichii-data
 fi
 if [[ "${EMU:-eden}" == appimage ]]; then   # la AppImage de Let's Sing PC (appimage/build.sh): interfaz gráfica de Lichii
-  EDEN=$P/appimage/out/LetsSing-PC-x86_64.AppImage; CFG=$P/pc-test/lichii-config; DATA=$P/pc-test/lichii-data
+  EDEN=${LS_APPIMAGE:-$P/appimage/out/LetsSing-PC-x86_64.AppImage}; CFG=$P/pc-test/lichii-config; DATA=$P/pc-test/lichii-data
+fi
+if [[ "${EMU:-eden}" == cli ]]; then   # otro eden-cli de Lichii (LS_EDEN_CLI), p. ej. el de una AppImage extraída: no pregunta nada al abrir
+  EDEN=$LS_EDEN_CLI; CFG=$P/pc-test/lichii-config; DATA=$P/pc-test/lichii-data
 fi
 if [[ "${EMU:-eden}" == wine ]]; then   # Let's Sing PC para Windows (eden-cli.exe) bajo Wine con la GPU real: scripts/wine_eden.sh
   EDEN=$P/scripts/wine_eden.sh; CFG=$P/pc-test/lichii-config; DATA=$P/pc-test/lichii-data
@@ -71,10 +74,10 @@ SOCK=wayland-lstest-$$
 cat > "$OUT/session.sh" <<EOS
 #!/bin/sh
 unset DISPLAY
-export XDG_CONFIG_HOME=$CFG XDG_DATA_HOME=$DATA XDG_CACHE_HOME=$P/pc-test/cache APPIMAGELAUNCHER_DISABLE=1 QT_QPA_PLATFORM=wayland
+export XDG_CONFIG_HOME=$CFG XDG_DATA_HOME=$DATA XDG_CACHE_HOME=$P/pc-test/cache APPIMAGELAUNCHER_DISABLE=1 QT_QPA_PLATFORM=wayland LETSSING_UPDATE=0
 export EDEN_TAS_AUTOSTART=${EDEN_TAS_AUTOSTART:-} PULSE_SOURCE=ls_vmic_src PULSE_SINK=ls_out SDL_AUDIO_DRIVER=pulseaudio
 [ -n "$EMU_LIBS" ] && export LD_LIBRARY_PATH="$EMU_LIBS"
-export EDEN_EXTERNAL_CONTENT="$GAME_DIR" EDEN_AUDIN_PLUG_DELAY=${EDEN_AUDIN_PLUG_DELAY:-5} EDEN_MICS="${EDEN_MICS:-}"
+export EDEN_EXTERNAL_CONTENT="$GAME_DIR" EDEN_AUDIN_PLUG_DELAY=${EDEN_AUDIN_PLUG_DELAY-5} EDEN_MICS="${EDEN_MICS:-}"
 [ -z "\$EDEN_MICS" ] && unset EDEN_MICS
 [ -z "\$EDEN_TAS_AUTOSTART" ] && unset EDEN_TAS_AUTOSTART
 ( i=0; while sleep ${SHOT_EVERY:-20}; do i=\$((i+1)); spectacle -b -n -f -o "$OUT/shot_\$(printf %02d \$i).png" >/dev/null 2>&1; done ) &
@@ -83,7 +86,7 @@ echo "eden rc=\$?" >> "$OUT/eden.log"
 kill %1 2>/dev/null
 EOS
 chmod +x "$OUT/session.sh"
-systemd-run --user --wait --collect --quiet --unit=eden-letssing-$$ -p MemoryMax=10G -p MemorySwapMax=2G \
+systemd-run --user --wait --collect --quiet --unit=eden-letssing-$$ -p MemoryMax=${LS_MEM:-10G} -p MemorySwapMax=2G \
   --setenv=XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" --setenv=PATH="$PATH" --setenv=HOME="$HOME" \
   /usr/bin/python3 /usr/bin/powerprofilesctl launch --profile performance --reason eden-letssing -- \
   timeout -k 10 $((SECS + 60)) dbus-run-session -- kwin_wayland --virtual --no-lockscreen \

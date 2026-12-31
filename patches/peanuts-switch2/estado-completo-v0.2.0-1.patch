@@ -36528,10 +36528,10 @@ index 00000000..a3568efe
 +peanuts.nacp
 diff --git a/switch2/Makefile b/switch2/Makefile
 new file mode 100644
-index 00000000..76cd01c3
+index 00000000..95910fcd
 --- /dev/null
 +++ b/switch2/Makefile
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,188 @@
 +# peanuts.nro: the Horizon host (dm/host, dm/gfx with the NVN → Vulkan replay on OunceVK, dm/peanuts) as a Switch 2 homebrew NRO (kaiHEN + libounce), for one game profile.
 +# The same sources as android/host/CMakeLists.txt with the Android-only pieces swapped for their Horizon stand-ins (dm/host/plat/*_horizon.c, peanuts-docs/SWITCH2.md).
 +# Build in the ounce-devkit image (never install the [ounce] repository on the host), from the repository root:
@@ -36549,7 +36549,7 @@ index 00000000..76cd01c3
 +APP_TITLE  := Let's Sing (peanuts)
 +APP_AUTHOR := leleletus
 +# The version of the releases of letssing-port (tag v<version>): update_horizon.c compares it with the latest one
-+APP_VERSION := 11.1.2
++APP_VERSION := 11.1.3
 +ROOT       := $(abspath $(CURDIR)/..)
 +BUILD      := $(CURDIR)/build
 +OBJ        := $(BUILD)/obj
@@ -36671,6 +36671,7 @@ index 00000000..76cd01c3
 +HEAP_MB ?= 0   # 0: automatic, from what hbloader gives minus the game's memory
 +$(OBJ)/dm/host/main.c.o: HOSTFLAGS += -Dmain=dm_host_main
 +$(OBJ)/dm/host/plat/update_horizon.c.o: HOSTFLAGS += -DHZ_APP_VERSION='"$(APP_VERSION)"' -Wno-unused-function
++$(OBJ)/dm/host/plat/update_horizon.c.o: $(CURDIR)/Makefile   # the version is compiled in: a new APP_VERSION rebuilds it
 +$(OBJ)/dm/host/plat/front_horizon.c.o: HOSTFLAGS += -DHZ_HEAP_MB=$(HEAP_MB)
 +$(filter-out $(OBJ)/asm/%,$(HOST_O)): $(OBJ)/%.c.o: $(ROOT)/%.c $(GAME_H)
 +	@mkdir -p $(dir $@)

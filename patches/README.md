@@ -3,7 +3,7 @@
 El código de terceros (`third_party/`) no se versiona aquí: se descarga de su repositorio y se le aplican estos parches.
 
 ## peanuts-native (Android) — https://github.com/igawa6/peanuts-native
-- `peanuts-native/estado-completo-eb40bc6.patch`: **foto completa (9 de diciembre de 2026)** de TODOS nuestros cambios
+- `peanuts-native/estado-completo-eb40bc6.patch`: **foto completa (31 de diciembre de 2026)** de TODOS nuestros cambios
   sobre el commit `eb40bc6`: micrófonos virtuales y USB con driver propio (2 adaptadores SingStar = 4 jugadores), red real
   (`DM_NET=lan`), SD (`DM_SDMC`), foco antes de pausar, perfil de Let's Sing. Para rehacer la copia:
 

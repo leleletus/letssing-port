@@ -77,6 +77,9 @@ Galaxy S24 Ultra (Snapdragon 8 Gen 3, Adreno 750, 12 GB, Android 17), peanuts-na
   - Con la fuente `tone:262` el jugador 1 se asigna solo: cadena completa (audin → FMOD → detector del juego) comprobada.
   - Micrófono real: entrega 48 000 cuadros/s sin pérdidas; ruido de sala -52..-55 dBFS rms. Falta que una persona cante
     para confirmar la asignación y la puntuación; `DM_MIC_GAIN` (dB) queda en +12 para esa prueba.
+  - Desde la v11.1.3 (31-12-2026) ya no se esperan los 30 s: quien llegaba antes a elegir jugadores no veía ningún micrófono.
+    Se listan desde el principio y se levanta el aviso del propio juego (`OnRecordListChangedEventRaised`) cuando su gestor de
+    micrófonos existe: en Switch 2 y Android lo hace `hle_audin.c` (clave `mic_change` del perfil); en PC, el mod (`MicList`).
 - Pendiente: calibración de latencia, una canción completa con puntuación, varios micrófonos (USB / Wi-Fi), Samsung A36.
 
 ## Switch 2 (homebrew kaiHEN): builds
