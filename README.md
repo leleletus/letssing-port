@@ -1,16 +1,18 @@
-# letssing-port: Let's Sing 2026 fuera de la Switch
+# letssing-port: Let's Sing 2026 outside the Switch
 
-Ejecutar **tu propia copia** de Let's Sing 2026 (Nintendo Switch, actualización v131072, con sus DLC y las canciones
-añadidas con el conversor) en **Android**, **PC Linux** y **PC Windows**, con micrófonos USB (hasta 4 jugadores),
-el micrófono del propio equipo, **celulares como micrófono** (app CantaMic) y **salas para cantar a distancia**,
-cada uno con su copia del juego, al estilo Just Dance Now.
+Run **your own copy** of Let's Sing 2026 (Nintendo Switch, update v131072, with its DLC and the songs
+added with the converter) on **Android**, **Linux PC** and **Windows PC**, with USB microphones (up to 4 players),
+the device's own microphone, **phones as microphones** (CantaMic app) and **rooms to sing remotely**,
+each player with their own copy of the game, in the style of Just Dance Now.
 
-No se reconstruye el juego: corre el ejecutable original de tu volcado, con un emulador en PC y con
-[peanuts-native](https://github.com/igawa6/peanuts-native) en Android. Este repositorio solo tiene parches,
-scripts y documentación. **No contiene nada del juego ni claves**: cada persona necesita su copia del juego y las
-claves de su consola.
+The game is not rebuilt: the original executable from your dump runs, with an emulator on PC and with
+[peanuts-native](https://github.com/igawa6/peanuts-native) on Android. This repository only has patches,
+scripts and documentation. **It contains nothing from the game and no keys**: each person needs their own copy of the game and the
+keys of their console.
 
-## Cómo empezar
+The documents in `docs/` are in Spanish, and so are the labels of the builder and the CantaMic app.
+
+## Getting started
 
 ```
 git clone --recursive https://github.com/leleletus/letssing-port
@@ -18,199 +20,203 @@ cd letssing-port
 ./constructor.sh
 ```
 
-El **constructor** (interfaz gráfica) toma tu volcado (NSP) y tu `prod.keys`, te deja elegir las plataformas (Switch,
-Switch 2, PC Linux, PC Windows, Android, la app CantaMic, el servidor de salas), arma cada paquete con el mod y te dice
-dónde va cada cosa, incluidas tus canciones del conversor. Guía completa: [`docs/CONSTRUCTOR.md`](docs/CONSTRUCTOR.md).
-Uso diario (salas, micrófonos, celular): [`docs/GUIA_RAPIDA.md`](docs/GUIA_RAPIDA.md).
+The **builder** (graphical interface) takes your dump (NSP) and your `prod.keys`, lets you choose the platforms (Switch,
+Switch 2, Linux PC, Windows PC, Android, the CantaMic app, the room server), builds each package with the mod and tells you
+where each thing goes, including your songs from the converter. Full guide: [`docs/CONSTRUCTOR.md`](docs/CONSTRUCTOR.md).
+Daily use (rooms, microphones, phone): [`docs/GUIA_RAPIDA.md`](docs/GUIA_RAPIDA.md).
 
-## Estado (2026-12-09)
+## Status (2026-12-09)
 
-Probado en equipos reales: Switch (Atmosphère), Galaxy S24 Ultra, PC Linux y el ejecutable de Windows bajo Wine. Detalle,
-casos y fallos corregidos: [`docs/09_SALAS_PRUEBAS.md`](docs/09_SALAS_PRUEBAS.md).
+Tested on real devices: Switch (Atmosphère), Galaxy S24 Ultra, Linux PC and the Windows executable under Wine. Details,
+cases and fixed bugs: [`docs/09_SALAS_PRUEBAS.md`](docs/09_SALAS_PRUEBAS.md).
 
-| Plataforma | Cómo se instala | Estado |
+| Platform | How it is installed | Status |
 |---|---|---|
-| Android | APK + paquete del juego con el mod | **Funciona con el mod v10** (saltar intro/final, azar, CantaMic, salas, idioma): 60 FPS, salas por internet con la Switch, Feat. Canciones propias en `/sdcard/LetsSingSongs/dlc3`. Gama baja (6 GB): `docs/06_ANDROID_GAMA_BAJA.md`, sin probar en un equipo así |
-| PC Linux | AppImage | **Funciona** con el mod v10; salas con Switch y Android (tres consolas a la vez) |
-| PC Windows | zip (`LetsSing.bat`) | **Compilado** (MSYS2 en una VM) y probado bajo Wine con la GPU real: arranca, canciones propias, salas. Falta un PC con Windows real |
-| Switch 1 | mod en la SD | **Funciona el mod v10** en la consola: todo lo anterior, salas por internet, pausa común |
-| Switch 2 | kaiHEN (FW 23.0.1) | Compilado (variante de ganchos fijos); sin probar |
-| App CantaMic | APK (`mic/android/out/CantaMic.apk`, v2.3) | **Probada en un celular real**: micrófono del juego y salas por el servidor propio |
-| Servidor de salas | servidor propio (systemd `lsroom`, `room/deploy/`) | **Instalado**, TCP 47900 abierto en el router; 20 casos automáticos |
+| Android | APK + game package with the mod | **Works with mod v10** (skip intro/ending, random, CantaMic, rooms, language): 60 FPS, rooms over the internet with the Switch, Feat. Your own songs in `/sdcard/LetsSingSongs/dlc3`. Low end (6 GB): `docs/06_ANDROID_GAMA_BAJA.md`, not tested on such a device |
+| Linux PC | AppImage | **Works** with mod v10; rooms with Switch and Android (three consoles at once) |
+| Windows PC | zip (`LetsSing.bat`) | **Built** (MSYS2 in a VM) and tested under Wine with the real GPU: it boots, own songs, rooms. A PC with real Windows is missing |
+| Switch 1 | mod on the SD card | **Mod v10 works** on the console: everything above, rooms over the internet, shared pause |
+| Switch 2 | kaiHEN (FW 23.0.1) | Built (fixed-hook variant); not tested |
+| CantaMic app | APK (`mic/android/out/CantaMic.apk`, v2.3) | **Tested on a real phone**: game microphone and rooms through our own server |
+| Room server | own server (systemd `lsroom`, `room/deploy/`) | **Installed**, TCP 47900 open on the router; 20 automated cases |
 
-## Qué necesitas (todas las plataformas)
+## What you need (all platforms)
 
-1. Tu volcado del juego: base `0100EE4020D18000`, actualización **v131072** (versión 0.2.0) y, si los tienes, los DLC.
-   Con otra actualización no funcionan ni los parches ni el mod.
-2. `prod.keys` (y `title.keys`) de tu consola, para que el emulador o el importador lean el volcado.
-3. Micrófonos: el del equipo, micrófonos USB o adaptadores SingStar USB (`1415:0000`) con el interruptor en
-   **modo SingStar** (en modo PS/Wii/Xbox se presentan como un micrófono mono Logitech y no sirven para dos jugadores).
+1. Your game dump: base `0100EE4020D18000`, update **v131072** (version 0.2.0) and, if you have them, the DLC.
+   With another update neither the patches nor the mod work.
+2. `prod.keys` (and `title.keys`) from your console, so that the emulator or the importer can read the dump.
+3. Microphones: the device's own, USB microphones or SingStar USB adapters (`1415:0000`) with the switch in
+   **SingStar mode** (in PS/Wii/Xbox mode they appear as a Logitech mono microphone and do not work for two players).
 
 ## Android
 
-Requisitos: Android 13 o más nuevo, GPU Adreno con Vulkan 1.3. Probado en un Galaxy S24 Ultra (12 GB). Con 6 GB
-(Samsung A36) está sin probar.
+Requirements: Android 13 or newer, Adreno GPU with Vulkan 1.3. Tested on a Galaxy S24 Ultra (12 GB). With 6 GB
+(Samsung A36) it is not tested.
 
-1. El constructor (destino Android) importa tu volcado a un `.nup`, traduce los shaders, mete el mod en el paquete y
-   genera el APK `LetsSing test`; **Enviar al celular** lo instala y copia todo por adb. A mano: `scripts/peanuts_apk.sh`,
-   `scripts/peanuts_pack_mod_full.sh` y copiar el `.nup` y el paquete a `/sdcard/Peanut Roms/Let's Sing 2026/`.
-2. En la app, elegir el driver **Turnip** (el driver Qualcomm de serie se cierra al compilar shaders).
-3. Permitir el micrófono. Los micrófonos USB piden permiso uno por uno al conectarlos; se pueden conectar antes o
-   después de abrir el juego.
+1. The builder (Android target) imports your dump into a `.nup`, translates the shaders, puts the mod in the package and
+   generates the `LetsSing test` APK; **"Enviar al celular"** (Send to phone) installs it and copies everything over adb. By hand: `scripts/peanuts_apk.sh`,
+   `scripts/peanuts_pack_mod_full.sh` and copy the `.nup` and the package to `/sdcard/Peanut Roms/Let's Sing 2026/`.
+2. In the app, choose the **Turnip** driver (the stock Qualcomm driver crashes while compiling shaders).
+3. Allow the microphone. USB microphones ask for permission one by one when you plug them in; they can be plugged in before or
+   after opening the game.
 
-**Previsto:** un APK que importa el volcado desde el propio celular, sin la PC.
+**Planned:** an APK that imports the dump from the phone itself, without the PC.
 
-## PC Linux
+## Linux PC
 
-**Hoy (pruebas):** `scripts/build_lichii.sh` compila Lichii con los parches de `patches/lichii/` y
-`scripts/lichii_play.sh` abre el juego en el escritorio. Teclado: flechas = mover, A = A, S = B, Q / W = ZL / ZR.
+**Today (testing):** `scripts/build_lichii.sh` builds Lichii with the patches in `patches/lichii/` and
+`scripts/lichii_play.sh` opens the game on the desktop. Keyboard: arrows = move, A = A, S = B, Q / W = ZL / ZR.
 
-Micrófonos (`EDEN_MICS=auto`, lo que usa `lichii_play.sh`):
-- Sin micrófonos USB: uno, la entrada por defecto del sistema (el micrófono integrado).
-- Cada micrófono USB es un micrófono del juego al conectarlo, y un adaptador SingStar son dos (sus entradas izquierda y
-  derecha). El integrado se retira mientras haya alguno USB.
-- Al conectar o desconectar, el juego ve el cambio en unos 2 segundos, como en la consola (a mitad de canción pausa con
-  "micrófonos desconectados").
+Microphones (`EDEN_MICS=auto`, what `lichii_play.sh` uses):
+- Without USB microphones: one, the system's default input (the built-in microphone).
+- Each USB microphone is a game microphone when plugged in, and a SingStar adapter is two (its left and
+  right inputs). The built-in one is removed while there is any USB one.
+- When you plug or unplug, the game sees the change in about 2 seconds, as on the console (in the middle of a song it pauses with
+  "microphones disconnected").
 
-También se puede dar una lista fija: `EDEN_MICS="SingStar@1:L;SingStar@1:R;SingStar@2:L;SingStar@2:R"` (parte del
-nombre de la entrada, `@n` para la n-ésima con ese nombre, `:L` / `:R` para un solo canal). Una entrada que no está
-conectada no se anuncia al juego.
+You can also give a fixed list: `EDEN_MICS="SingStar@1:L;SingStar@1:R;SingStar@2:L;SingStar@2:R"` (part of the
+input name, `@n` for the n-th one with that name, `:L` / `:R` for a single channel). An input that is not
+connected is not announced to the game.
 
-Idioma: el sistema del emulador está en español (el juego no trae español de Latinoamérica). El juego guarda su propio
-idioma en la partida; si ya estaba en otro, se cambia en Opciones.
+Language: the emulator's system is set to Spanish (the game does not include Latin American Spanish). The game stores its own
+language in the save; if it was already in another one, change it in Options.
 
-**AppImage:** `appimage/build.sh` → `appimage/out/LetsSing-PC-x86_64.AppImage` (115 MB; compilada en Ubuntu 24.04, funciona
-en distribuciones con glibc 2.39 o más nueva). Es la interfaz gráfica de Lichii con los parches: micrófonos automáticos
-(`EDEN_MICS=auto`) y, la primera vez, instala el mod en `~/.local/share/lichii/load/0100EE4020D18000/letssing_mod` (si ya
-usas Lichii, comparte su carpeta; si el mod del AppImage es más nuevo, lo actualiza). La red queda encendida de
-serie (Lichii viene en modo avión), porque el micrófono del celular y las salas la necesitan. Las claves, el firmware y
-el juego se agregan desde la propia interfaz.
+**AppImage:** `appimage/build.sh` → `appimage/out/LetsSing-PC-x86_64.AppImage` (115 MB; built on Ubuntu 24.04, works
+on distributions with glibc 2.39 or newer). It is the Lichii graphical interface with the patches: automatic microphones
+(`EDEN_MICS=auto`) and, the first time, it installs the mod in `~/.local/share/lichii/load/0100EE4020D18000/letssing_mod` (if you already
+use Lichii, it shares its folder; if the AppImage's mod is newer, it updates it). Networking is left on by
+default (Lichii comes in airplane mode), because the phone microphone and the rooms need it. Keys, firmware and
+the game are added from the interface itself.
 
-## PC Windows
+## Windows PC
 
-`LetsSing-PC-Windows.zip`: descomprimir y abrir `LetsSing.bat`. Se compila una vez en un Windows 10/11 (o una
-máquina virtual) con el kit de [`windows/`](windows/): `scripts/kit_windows.sh` lo arma (Lichii ya parchado, zona horaria y
-el mod) y `go.bat` instala MSYS2 UCRT64, compila y deja `out/LetsSing-PC-Windows.zip` (ese zip es `LS_WIN_ZIP`).
-El constructor hace estos pasos solo. Las canciones propias van en `user\load\0100EE4020D19003\canciones\romfs`.
-Prueba local con la GPU real bajo Wine: `EMU=wine scripts/eden_letssing.sh` (usa `scripts/wine_eden.sh`).
+`LetsSing-PC-Windows.zip`: unzip and open `LetsSing.bat`. It is built once on Windows 10/11 (or a
+virtual machine) with the kit in [`windows/`](windows/): `scripts/kit_windows.sh` assembles it (Lichii already patched, time zone and
+the mod) and `go.bat` installs MSYS2 UCRT64, builds and leaves `out/LetsSing-PC-Windows.zip` (that zip is `LS_WIN_ZIP`).
+The builder does these steps by itself. Your own songs go in `user\load\0100EE4020D19003\canciones\romfs`.
+Local test with the real GPU under Wine: `EMU=wine scripts/eden_letssing.sh` (uses `scripts/wine_eden.sh`).
 
-## Micrófonos
+## Microphones
 
-| | Android | PC Linux | PC Windows | Switch 1 |
+| | Android | Linux PC | Windows PC | Switch 1 |
 |---|---|---|---|---|
-| Micrófono del equipo | sí | sí | previsto | — |
-| Un micrófono USB por jugador | sí, hasta 4 | sí, hasta 4 (en pruebas) | previsto | sí, hasta 4 (mod v6) |
-| Adaptador SingStar = 2 jugadores | **sí** | **sí** (en pruebas) | previsto | **no**: la consola mezcla sus dos entradas |
-| Dos adaptadores SingStar = 4 jugadores | con un hub **multi-TT** | sí (en pruebas) | previsto | no |
+| Device microphone | yes | yes | planned | — |
+| One USB microphone per player | yes, up to 4 | yes, up to 4 (in testing) | planned | yes, up to 4 (mod v6) |
+| SingStar adapter = 2 players | **yes** | **yes** (in testing) | planned | **no**: the console mixes its two inputs |
+| Two SingStar adapters = 4 players | with a **multi-TT** hub | yes (in testing) | planned | no |
 
-- **El juego asigna los jugadores**, igual que en la Switch: el primero que canta es el jugador 1, el siguiente el 2.
-- **Un micrófono por adaptador:** el canal sin micrófono queda en silencio y nunca toma un jugador.
-- **Android y el hub:** con el hub actual (`214b:7250`, de un solo TT) el controlador USB del celular solo transmite
-  un adaptador a la vez; en la laptop, el mismo hub con los mismos adaptadores funciona. Hace falta un hub USB
-  multi-TT (muchos hubs USB 3.0 lo son: por ejemplo con chips VIA VL817 o Genesys GL3523).
-- El juego por sí solo usa 2 micrófonos como máximo. Los parches de Android y PC, y el mod de la Switch, suben ese
-  límite a 4, los mismos huecos que tiene la selección de jugadores.
+- **The game assigns the players**, just as on the Switch: the first one to sing is player 1, the next one is 2.
+- **One microphone per adapter:** the channel without a microphone stays silent and never takes a player.
+- **Android and the hub:** with the current hub (`214b:7250`, single TT) the phone's USB controller only transmits
+  one adapter at a time; on the laptop, the same hub with the same adapters works. A multi-TT USB hub is needed
+  (many USB 3.0 hubs are: for example with VIA VL817 or Genesys GL3523 chips).
+- By itself the game uses at most 2 microphones. The Android and PC patches, and the Switch mod, raise that
+  limit to 4, the same number of slots the player selection has.
 
 ## Mods
 
 | | Switch 1 | PC | Android |
 |---|---|---|---|
-| Saltar intro y final, canción aleatoria, 4 micrófonos | sí | sí (la AppImage lo instala y lo actualiza) | sí (variante de ganchos fijos dentro del paquete) |
-| Celular como micrófono del juego y salas | sí | sí | sí |
-| Amigos de la sala como jugadores (voz dibujada y puntaje), Classic y Feat | sí | sí | sí |
-| Pausa común, azar de la sala, reconexión sola, elección de idioma (v10) | sí | sí | sí |
+| Skip intro and ending, random song, 4 microphones | yes | yes (the AppImage installs and updates it) | yes (fixed-hook variant inside the package) |
+| Phone as game microphone and rooms | yes | yes | yes |
+| Friends in the room as players (voice drawn and score), Classic and Feat | yes | yes | yes |
+| Shared pause, room random, automatic reconnection, language choice (v10) | yes | yes | yes |
 
-## Celular como micrófono (CantaMic)
+## Phone as a microphone (CantaMic)
 
-El juego ya trae su propio sistema de celular como micrófono: muestra un código en el menú principal (arriba a la
-derecha, "Code appli") y recibe la voz por la red de la casa (`docs/05_COMPANION_RE.md`). Ese código lo daba un servidor
-oficial; **con el mod v8 el código lo genera la propia consola** y CantaMic se conecta como un micrófono real del juego:
-el juego le asigna el jugador y su color, la pide cuando hace falta y la puntúa igual que un micrófono USB.
+The game already has its own phone-as-microphone system: it shows a code in the main menu (top
+right, "Code appli") and receives the voice over the home network (`docs/05_COMPANION_RE.md`). That code came from an
+official server; **with mod v8 the console itself generates the code** and CantaMic connects as a real game microphone:
+the game assigns it a player and colour, asks for it when needed and scores it just like a USB microphone.
 
-1. Instalar `CantaMic.apk` en el celular (`mic/android/build.sh`). Celular y consola (o PC) en la misma Wi-Fi.
-2. Abrir el juego hasta el menú principal. En CantaMic, pestaña **Micrófono**, **Cantar**: encuentra el juego solo.
-   Si no lo encuentra, **Elegir > Escribir el código del juego** con el número del menú (por ejemplo `48-570`).
-3. En la selección de jugadores, canta un "aaa" largo: el juego te asigna el siguiente jugador.
+1. Install `CantaMic.apk` on the phone (`mic/android/build.sh`). Phone and console (or PC) on the same Wi-Fi.
+2. Open the game up to the main menu. In CantaMic, **"Micrófono"** (Microphone) tab, **"Cantar"** (Sing): it finds the game by itself.
+   If it does not find it, **"Elegir > Escribir el código del juego"** (Choose > Type the game code) with the number from the menu (for example `48-570`).
+3. On the player selection screen, sing a long "aaa": the game assigns you the next player.
 
-Funciona con la pantalla apagada (servicio en primer plano). Para PC sin el mod o el Android de pruebas sigue el modo
-**receptor** (`python3 mic/host/lsmic_host.py` en la PC; en Android ya viene en el juego): CantaMic lo usa si no
-encuentra el micrófono del juego.
+It works with the screen off (foreground service). For a PC without the mod or the test Android build there is still **receiver**
+mode (`python3 mic/host/lsmic_host.py` on the PC; on Android it already comes in the game): CantaMic uses it if it does not
+find the game microphone.
 
-## Cantar a distancia (salas)
+## Singing remotely (rooms)
 
-Cada persona canta en su casa con **su propia copia** del juego (Switch, PC o Android con el mod v10), la misma canción
-a la vez.
+Each person sings at home with **their own copy** of the game (Switch, PC or Android with mod v10), the same song
+at the same time.
 
-1. Uno abre CantaMic, pestaña **Sala**, **Crear sala**: recibe un código de 4 letras (por ejemplo `K7P2`) y lo comparte.
-2. Los demás, **Unirme** con ese código.
-3. La app de cada uno encuentra su consola en la Wi-Fi de su casa y le pasa la sala (no hay que escribir nada en la
-   consola). Si hay varias, **Vincular** permite elegir.
-4. Quien creó la sala abre una canción en su juego: es la canción de la sala. Los demás abren la misma; quien abra otra,
-   canta solo.
-5. Cada juego espera en la selección de jugadores. Cuando todos están listos, el anfitrión pulsa **¡Empezar ahora!** en la
-   app (o ZL+ZR en la consola): hay una cuenta atrás de 3 segundos y la canción empieza a la vez en todas las casas.
-6. **Tus amigos aparecen en tu juego como un jugador más** (mod v9): en la selección de jugadores, después de que
-   canten los de tu casa, entran solos a los 4 segundos (o con ZL+ZR, o **Sumar amigos al juego** en la app); aceptas
-   su avatar con A. Durante la canción ves su línea de voz y su puntaje real, y en los resultados su medalla. En Feat
-   todos comparten la numeración de la sala (quien la creó es el jugador 1 en todas las casas).
-7. La app muestra también el puntaje de cada jugador en vivo y, al final, el podio.
+1. One person opens CantaMic, **"Sala"** (Room) tab, **"Crear sala"** (Create room): they get a 4-letter code (for example `K7P2`) and share it.
+2. The others, **"Unirme"** (Join) with that code.
+3. Each person's app finds their console on their home Wi-Fi and passes the room to it (nothing has to be typed on the
+   console). If there are several, **"Vincular"** (Link) lets you choose.
+4. Whoever created the room opens a song in their game: it is the room's song. The others open the same one; whoever opens another
+   sings alone.
+5. Each game waits on the player selection screen. When everyone is ready, the host presses **"¡Empezar ahora!"** (Start now!) in the
+   app (or ZL+ZR on the console): there is a 3-second countdown and the song starts at the same time in every house.
+6. **Your friends appear in your game as one more player** (mod v9): on the player selection screen, after
+   the people at your home have sung, they join by themselves after 4 seconds (or with ZL+ZR, or **"Sumar amigos al juego"** (Add friends to the game) in the app); you accept
+   their avatar with A. During the song you see their voice line and their real score, and in the results their medal. In Feat
+   everyone shares the room's numbering (whoever created it is player 1 in every house).
+7. The app also shows each player's score live and, at the end, the podium.
 
-Servidor: `room/lsroom_server.py` (TCP 47900, sin dependencias). Protocolo y detalles: `docs/04_MODO_DUO.md`.
+Server: `room/lsroom_server.py` (TCP 47900, no dependencies). Protocol and details: `docs/04_MODO_DUO.md`.
 
-## Pendiente
+## Pending
 
-1. Una partida real con amigos desde otra casa y otro proveedor de internet.
-2. Switch 2 (kaiHEN), Windows en un PC real, Android de 6 GB, micrófonos USB de nuevo (y un hub multi-TT en Android).
-3. HOME en la Switch congela el juego antes de que la pausa común llegue a los demás (ver `docs/09_SALAS_PRUEBAS.md`).
-4. APK de Android que importa el volcado sin la PC.
+1. A real session with friends from another house and another internet provider.
+2. Switch 2 (kaiHEN), Windows on a real PC, 6 GB Android, USB microphones again (and a multi-TT hub on Android).
+3. HOME on the Switch freezes the game before the shared pause reaches the others (see `docs/09_SALAS_PRUEBAS.md`).
+4. An Android APK that imports the dump without the PC.
 
-Pruebas en equipos reales: `scripts/prueba_sala.sh` (sala Switch + celular con micrófonos simulados),
-`scripts/pc_a_sala.sh` (la PC en la sala), `scripts/resistencia.sh`, `scripts/grabar.sh`, `scripts/vigilar.sh`.
-Parches de terceros: [`patches/README.md`](patches/README.md).
+Tests on real devices: `scripts/prueba_sala.sh` (room with Switch + phone with simulated microphones),
+`scripts/pc_a_sala.sh` (the PC in the room), `scripts/resistencia.sh`, `scripts/grabar.sh`, `scripts/vigilar.sh`.
+Third-party patches: [`patches/README.md`](patches/README.md).
 
-## Configuración local (`config.env`)
+## Local configuration (`config.env`)
 
-Ningún script lleva direcciones ni rutas de una casa concreta. Lo que cambia de un equipo a otro se lee, por orden,
-de una variable de entorno, de `config.env` (copia de [`config.env.example`](config.env.example); está en `.gitignore`,
-nunca se sube) o se **descubre en la red de casa**; si no, se usa el valor por defecto:
+No script carries addresses or paths of a particular home. What changes from one machine to another is read, in this order,
+from an environment variable, from `config.env` (a copy of [`config.env.example`](config.env.example); it is in `.gitignore`,
+never uploaded) or **discovered on the home network**; otherwise the default value is used:
 
-- La Switch y los juegos con el mod contestan a `LSLINK1 FIND` (UDP 47810). Si el juego está cerrado, la Switch se
-  encuentra por sys-botbase (TCP 6000).
-- El celular se toma de `adb devices` (o del anuncio de la depuración inalámbrica).
-- El servidor de salas para pruebas es este PC.
+- The Switch and the games with the mod answer `LSLINK1 FIND` (UDP 47810). If the game is closed, the Switch is
+  found through sys-botbase (TCP 6000).
+- The phone is taken from `adb devices` (or from the wireless debugging announcement).
+- The room server for tests is this PC.
 
 ```
-python3 scripts/lsconf.py descubrir            # qué encuentra en tu red
-python3 scripts/lsconf.py descubrir --guardar  # y lo escribe en config.env
-python3 scripts/lsconf.py ver                  # la configuración completa y de dónde sale cada valor
+python3 scripts/lsconf.py descubrir            # what it finds on your network
+python3 scripts/lsconf.py descubrir --guardar  # and writes it to config.env
+python3 scripts/lsconf.py ver                  # the full configuration and where each value comes from
 ```
 
-Los scripts de shell la cargan con `. scripts/lsenv.sh` (y `ls_need LS_SWITCH_IP ...` para lo que se descubre); los
-de Python con `import lsconf`. El servidor que CantaMic trae de fábrica es `LS_APP_SERVER` (se fija al compilar; vacío,
-cada usuario lo escribe en Ajustes).
+Shell scripts load it with `. scripts/lsenv.sh` (and `ls_need LS_SWITCH_IP ...` for what is discovered); the
+Python ones with `import lsconf`. The server CantaMic ships with by default is `LS_APP_SERVER` (set at build time; if empty,
+each user types it in Settings).
 
-## Compilar
+## Building
 
-Todo lo de terceros (Lichii, peanuts-native, zona horaria) se descarga en `third_party/` con
-`scripts/preparar_dependencias.sh`, en los commits probados y con nuestros parches. El mod es el submódulo
+Everything third party (Lichii, peanuts-native, time zone) is downloaded into `third_party/` with
+`scripts/preparar_dependencias.sh`, at the tested commits and with our patches. The mod is the submodule
 `mods/skip_intro` ([letssing2026-skip-intro](https://github.com/leleletus/letssing2026-skip-intro)).
 
-| Qué | Script | Notas |
+| What | Script | Notes |
 |---|---|---|
-| Todo, con interfaz | `./constructor.sh` | `docs/CONSTRUCTOR.md` |
-| Dependencias de terceros | `scripts/preparar_dependencias.sh [pc\|android]` | se puede repetir |
-| Kit de Windows | `scripts/kit_windows.sh` | luego `go.bat` en Windows |
-| Lichii (PC) con el parche de micrófonos | `scripts/build_lichii.sh` | `patches/lichii/`; unos 9 GB de RAM con 6 hilos |
-| APK de Android | `scripts/peanuts_apk.sh` | `patches/peanuts-native/`; perfil del juego en `profiles/` |
-| Paquete de shaders para Android | `scripts/peanuts_pack.sh` | necesita el `.nup` del juego |
-| Mod de la Switch | repositorio `letssing2026-skip-intro` | `./build.sh` |
-| AppImage de PC | `appimage/build.sh` | podman con Ubuntu 24.04 |
-| CantaMic | `mic/android/build.sh` | sin Gradle: aapt2, javac, d8 del SDK |
-| Servidor de salas | `room/lsroom_server.py` | Python 3 sin dependencias; pruebas: `room/test_room.py` |
+| Everything, with an interface | `./constructor.sh` | `docs/CONSTRUCTOR.md` |
+| Third-party dependencies | `scripts/preparar_dependencias.sh [pc\|android]` | can be repeated |
+| Windows kit | `scripts/kit_windows.sh` | then `go.bat` on Windows |
+| Lichii (PC) with the microphone patch | `scripts/build_lichii.sh` | `patches/lichii/`; about 9 GB of RAM with 6 threads |
+| Android APK | `scripts/peanuts_apk.sh` | `patches/peanuts-native/`; game profile in `profiles/` |
+| Shader package for Android | `scripts/peanuts_pack.sh` | needs the game's `.nup` |
+| Switch mod | repository `letssing2026-skip-intro` | `./build.sh` |
+| PC AppImage | `appimage/build.sh` | podman with Ubuntu 24.04 |
+| CantaMic | `mic/android/build.sh` | without Gradle: aapt2, javac, d8 from the SDK |
+| Room server | `room/lsroom_server.py` | Python 3 without dependencies; tests: `room/test_room.py` |
 
-Pruebas sin nadie en Lichii: `scripts/test_companion.sh` (micrófono del juego con un celular simulado),
-`scripts/test_sala.sh` (sala completa: celular, consola, amiga simulada), `scripts/test_hotplug.sh`.
+Unattended tests in Lichii: `scripts/test_companion.sh` (game microphone with a simulated phone),
+`scripts/test_sala.sh` (full room: phone, console, simulated friend), `scripts/test_hotplug.sh`.
 
-Documentación: `docs/CONSTRUCTOR.md` (constructor), `docs/GUIA_RAPIDA.md` (uso), `docs/00_PLAN.md` (plan y avances), `docs/01_HALLAZGOS_RE.md` (cómo maneja el juego los
-micrófonos), `docs/03_MOD_ESTEREO_DOS_MICROS.md` (adaptador SingStar y límite de micrófonos), `docs/04_MODO_DUO.md`
-(salas), `docs/05_COMPANION_RE.md` (micrófono de celular del juego), `docs/06_ANDROID_GAMA_BAJA.md` (equipos de 6 GB).
+Documentation (in Spanish): `docs/CONSTRUCTOR.md` (builder), `docs/GUIA_RAPIDA.md` (usage), `docs/00_PLAN.md` (plan and progress), `docs/01_HALLAZGOS_RE.md` (how the game handles the
+microphones), `docs/03_MOD_ESTEREO_DOS_MICROS.md` (SingStar adapter and microphone limit), `docs/04_MODO_DUO.md`
+(rooms), `docs/05_COMPANION_RE.md` (the game's phone microphone), `docs/06_ANDROID_GAMA_BAJA.md` (6 GB devices).
+
+---
+
+[Leer en español](README.es.md)
