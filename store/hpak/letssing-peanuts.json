@@ -16,6 +16,6 @@
   "dependencies": {},
   "requiredDeletion": [],
   "userDeletion": [
-    "sdmc:/switch/peanuts/update.cfg"
+    "sdmc:/switch/peanuts/"
   ]
 }
