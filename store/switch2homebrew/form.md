@@ -1,6 +1,6 @@
 # Switch2Homebrew form (https://switch2homebrew.com/submit)
 
-It needs the author's account, and an editor reviews it. Send it after v11.1.1 is published.
+It needs the author's account, and an editor reviews it. v11.1.2 or later.
 
 | Field | Value |
 |---|---|

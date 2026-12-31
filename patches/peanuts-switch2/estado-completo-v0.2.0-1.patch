@@ -26541,16 +26541,19 @@ index 00000000..81b22675
 +#endif /* LNX_SHA256_H */
 diff --git a/dm/host/plat/horizon/kit/lnx_start.h b/dm/host/plat/horizon/kit/lnx_start.h
 new file mode 100644
-index 00000000..815dddd4
+index 00000000..b390f28b
 --- /dev/null
 +++ b/dm/host/plat/horizon/kit/lnx_start.h
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,323 @@
 +/*
 + * lnx_start.h - The start of a port, in one call: are the game's files there? is there a newer version?
 + *   everything is there, and no internet or no newer version  -> LNX_START_PLAY without asking anything
 + *   files are missing or are from another game                -> says which one and shows a QR code with the instructions
 + *   there is a newer version                                  -> says so; the player updates, plays or skips it
 + * GitHub gets 4 seconds; without an answer the game starts.
++ *
++ * quiet = 1: no "Checking..." picture; the screen opens only when there is something to say (a port that starts a game with
++ * its own graphics right after). Without anything to say the player sees nothing.
 + *
 + * On a console use lnx_switch.h, which gives the screen, the buttons and the network. This file knows nothing about the
 + * console, so the same code is tested on a PC. One .c file defines LNX_START_IMPLEMENTATION and LNX_UI_IMPLEMENTATION.
@@ -26580,6 +26583,10 @@ index 00000000..815dddd4
 +    const char *files_dir;    /* the game's files; NULL = nothing to check */
 +    const char *files_list;   /* made with tools/lnx_lista.py: "romfs:/archivos.lst" */
 +
++    const char *(*missing)(void);  /* for ports that check their files themselves: the first one missing, or NULL. NULL = not used */
++    int quiet;                /* see above */
++    int keep_old;             /* the previous .nro (.nro.old) stays until the port removes it: once the new version has run */
++
 +    const char *help_url;     /* the QR code: where it says how to get the files or the new version (up to 106 bytes) */
 +    const char *help_en, *help_es; /* one or two sentences: what to do when files are missing */
 +
@@ -26590,6 +26597,7 @@ index 00000000..815dddd4
 +    unsigned (*keys)(void *user);  /* LNX_KEY_* pressed since the last call */
 +    int (*show)(void *user);       /* shows the canvas and waits for the screen; 0 = the console wants to close us */
 +    void *user;
++    void (*log)(const char *fmt, ...); /* NULL = no log */
 +} lnx_start_cfg;
 +
 +int lnx_start(const lnx_start_cfg *cfg);
@@ -26611,6 +26619,7 @@ index 00000000..815dddd4
 +#include "lnx_updater.h"
 +
 +#define LNX_T(en, es) (S->c.spanish ? (es) : (en))
++#define LNX_START_LOG(...) do { if (S->c.log) S->c.log(__VA_ARGS__); } while (0)
 +
 +typedef struct {
 +    lnx_start_cfg c;
@@ -26635,6 +26644,8 @@ index 00000000..815dddd4
 +    lnx_start_state *S = (lnx_start_state *)u;
 +    long status = 0;
 +    S->net_ok = lnx_check_latest_release(&S->g, &S->offer, &status) == 0;
++    if (S->net_ok) LNX_START_LOG("update: version %s; the latest one is %s", S->c.version, S->offer.version);
++    else LNX_START_LOG("update: version %s; GitHub did not answer (%ld)", S->c.version, status);
 +    __sync_synchronize();
 +    S->net_done = 1;
 +    return NULL;
@@ -26712,12 +26723,19 @@ index 00000000..815dddd4
 +        if (!S->c.show(S->c.user)) S->dl.cancel = 1, *closing = 1;
 +    }
 +    pthread_join(th, NULL);
-+    if (S->dl.state != LNX_STATE_DONE) return 0;
++    if (S->dl.state != LNX_STATE_DONE) {
++        LNX_START_LOG("update: %s not installed: %s", S->offer.version, S->dl.state == LNX_STATE_CANCELLED ? "cancelled" : S->dl.error);
++        return 0;
++    }
 +    if (*closing) {
 +        remove(S->dl_path);
 +        return 0;
 +    }
-+    if (lnx_atomic_swap(S->c.self_nro, S->dl_path) == 0) return 1;
++    if (lnx_atomic_swap(S->c.self_nro, S->dl_path) == 0) {
++        LNX_START_LOG("update: %s installed", S->offer.version);
++        return 1;
++    }
++    LNX_START_LOG("update: %s not installed: the .nro could not be replaced", S->offer.version);
 +    remove(S->dl_path);
 +    snprintf(S->dl.error, sizeof(S->dl.error), "%s", LNX_T("The program could not replace its own file on the SD card", "El programa no pudo reemplazar su propio archivo en la SD"));
 +    return 0;
@@ -26726,8 +26744,15 @@ index 00000000..815dddd4
 +/* The game's files. 1 = go on, 0 = exit */
 +static int lnx_start_check_files(lnx_start_state *S) {
 +    char text[1400];
++    const char *help = LNX_T(S->c.help_en, S->c.help_es), *first;
++    while (S->c.missing && (first = S->c.missing()) != NULL) {
++        LNX_START_LOG("missing: %s", first);
++        snprintf(text, sizeof(text), LNX_T("%s\n\nMissing: %s", "%s\n\nFalta: %s"), help ? help : "", first);
++        lnx_start_card(S, LNX_T("Something is missing", "Falta algo para jugar"), LNX_MARK_BAD, text, LNX_T("[A] Check again [+] Exit", "[A] Comprobar otra vez [+] Salir"), S->c.help_url != NULL);
++        if (lnx_start_wait(S, LNX_KEY_A | LNX_KEY_PLUS) != LNX_KEY_A) return 0;
++    }
++    if (!S->c.files_dir || !S->c.files_list) return 1;
 +    while (S->files.state != LNX_FILES_OK) {
-+        const char *help = LNX_T(S->c.help_en, S->c.help_es);
 +        if (S->files.state == LNX_FILES_NO_LIST)
 +            snprintf(text, sizeof(text), LNX_T("The list of files of this port cannot be read (%s). It is a mistake in the port: tell its author.",
 +                                               "No se puede leer la lista de archivos de este port (%s). Es un fallo del port: avisa a su autor."), S->c.files_list);
@@ -26752,7 +26777,10 @@ index 00000000..815dddd4
 +    char title[128], text[2600], notes[2000], size[32];
 +    int self = S->offer.available && S->c.self_nro && S->c.self_nro[0], closing = 0;
 +    if (!S->net_ok || lnx_compare_versions(S->offer.version, S->c.version) <= 0) return -1;
-+    if (S->c.skip_file && lnx_is_version_skipped(S->c.skip_file, S->offer.version)) return -1;
++    if (S->c.skip_file && lnx_is_version_skipped(S->c.skip_file, S->offer.version)) {
++        LNX_START_LOG("update: %s is skipped", S->offer.version);
++        return -1;
++    }
 +    snprintf(title, sizeof(title), LNX_T("Update available: %s", "Actualización disponible: %s"), S->offer.version);
 +    lnx_format_notes(S->offer.body, notes, sizeof(notes));
 +    if (self) {
@@ -26766,16 +26794,17 @@ index 00000000..815dddd4
 +    for (;;) {
 +        unsigned k;
 +        lnx_start_card(S, title, LNX_MARK_WARN, text,
-+                       self ? LNX_T("[A] Update now [B] Play [X] Skip this version", "[A] Actualizar [B] Jugar [X] Saltar esta versión")
-+                            : LNX_T("[B] Play [X] Skip this version [+] Exit", "[B] Jugar [X] Saltar esta versión [+] Salir"),
++                       self ? LNX_T("[A] Update now [B] Later [X] Skip this version", "[A] Actualizar [B] Más tarde [X] Saltar esta versión")
++                            : LNX_T("[B] Later [X] Skip this version [+] Exit", "[B] Más tarde [X] Saltar esta versión [+] Salir"),
 +                       !self && S->c.help_url != NULL);
 +        k = lnx_start_wait(S, LNX_KEY_B | LNX_KEY_X | (self ? LNX_KEY_A : LNX_KEY_PLUS));
 +        if (!k || (k & LNX_KEY_PLUS)) return LNX_START_EXIT;
++        LNX_START_LOG("update: %s offered: %s", S->offer.version, k & LNX_KEY_A ? "update" : k & LNX_KEY_X ? "skip" : "later");
 +        if (k & LNX_KEY_X && S->c.skip_file) lnx_write_skip_version(S->c.skip_file, S->offer.version);
 +        if (k & (LNX_KEY_B | LNX_KEY_X)) return -1;
 +        if (lnx_start_update(S, &closing)) {
-+            lnx_start_card(S, LNX_T("Updated", "Actualizado"), LNX_MARK_OK, LNX_T("The new version is installed. Close the program and open it again.", "La versión nueva está instalada. Cierra el programa y ábrelo otra vez."),
-+                           LNX_T("[A] Close", "[A] Cerrar"), 0);
++            snprintf(text, sizeof(text), LNX_T("Version %s is installed.\n\nPress A to go back to the menu, then open %s again.", "La versión %s ya está instalada.\n\nPulsa A para volver al menú y abre %s otra vez."), S->offer.version, S->c.name);
++            lnx_start_card(S, LNX_T("Updated", "Actualizado"), LNX_MARK_OK, text, LNX_T("[A] Close", "[A] Cerrar"), 0);
 +            lnx_start_wait(S, LNX_KEY_A | LNX_KEY_PLUS);
 +            return LNX_START_EXIT;
 +        }
@@ -26800,7 +26829,7 @@ index 00000000..815dddd4
 +    snprintf(S->right, sizeof(S->right), "%s %s", S->c.name, S->c.version);
 +    if (S->c.self_nro && S->c.self_nro[0]) { /* left by the previous update */
 +        snprintf(S->dl_path, sizeof(S->dl_path), "%s.old", S->c.self_nro);
-+        remove(S->dl_path);
++        if (!S->c.keep_old) remove(S->dl_path);
 +        snprintf(S->dl_path, sizeof(S->dl_path), "%s.new", S->c.self_nro);
 +        remove(S->dl_path);
 +    }
@@ -26815,10 +26844,11 @@ index 00000000..815dddd4
 +
 +    int want_files = S->c.files_dir && S->c.files_list, want_net = S->c.online && S->c.repo;
 +    if (want_net) curl_global_init(CURL_GLOBAL_DEFAULT);
++    if (want_net && S->c.quiet) lnx_start_net(S); /* nobody is looking at a picture meanwhile: no thread */
 +    files_on = want_files && lnx_start_thread(&files, lnx_start_files, S);
 +    if (want_files && !files_on) lnx_start_files(S);
-+    net_on = want_net && lnx_start_thread(&net, lnx_start_net, S);
-+    while (open && ((files_on && !S->files_done) || (net_on && !S->net_done))) {
++    net_on = want_net && !S->c.quiet && lnx_start_thread(&net, lnx_start_net, S);
++    while (open && !S->c.quiet && ((files_on && !S->files_done) || (net_on && !S->net_done))) {
 +        lnx_ui_frame(&S->c.theme, LNX_T("Checking...", "Comprobando..."), S->right);
 +        lnx_ui_text(60, 340, 1160, 24, S->c.theme.text_body,
 +                    files_on && !S->files_done ? LNX_T("Checking the game's files.", "Comprobando los archivos del juego.") : LNX_T("Looking for a new version.", "Buscando una versión nueva."), 1, 1);
@@ -26830,9 +26860,9 @@ index 00000000..815dddd4
 +    if (net_on) pthread_join(net, NULL);
 +    if (!open) r = LNX_START_EXIT;
 +    else { /* the new version goes first: it may be the one that fixes the files */
-+        int o = net_on ? lnx_start_offer(S) : -1;
++        int o = want_net && S->net_done ? lnx_start_offer(S) : -1;
 +        if (o >= 0) r = o;
-+        else if (want_files && !lnx_start_check_files(S)) r = LNX_START_EXIT;
++        else if ((want_files || S->c.missing) && !lnx_start_check_files(S)) r = LNX_START_EXIT;
 +    }
 +    if (want_net) curl_global_cleanup();
 +    return r;
@@ -26840,13 +26870,15 @@ index 00000000..815dddd4
 +#endif /* LNX_START_IMPLEMENTATION */
 diff --git a/dm/host/plat/horizon/kit/lnx_switch.h b/dm/host/plat/horizon/kit/lnx_switch.h
 new file mode 100644
-index 00000000..04a18876
+index 00000000..a4bfeacd
 --- /dev/null
 +++ b/dm/host/plat/horizon/kit/lnx_switch.h
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,135 @@
 +/*
 + * lnx_switch.h - lnx_start.h on a console: Switch 1 (libnx) and Switch 2 (libounce).
 + * Call lnx_start_switch() BEFORE the port opens its own window, sound or sockets: it closes everything it opens.
++ * The window goes back to the size it had, so that the port's own graphics can use it next. With cfg->quiet it is not
++ * touched at all unless there is something to say.
 + */
 +#ifndef LNX_SWITCH_H
 +#define LNX_SWITCH_H
@@ -26863,7 +26895,38 @@ index 00000000..04a18876
 +    PadState pad;
 +    Framebuffer fb;
 +    uint32_t *canvas;
++    int open, failed;
++    u32 old_w, old_h;
 +} lnx_switch_state;
++
++/* The screen, at the first picture. */
++static inline int lnx_switch_open(lnx_switch_state *s) {
++    NWindow *w = nwindowGetDefault();
++    if (s->open || s->failed) return s->open;
++    if (R_FAILED(nwindowGetDimensions(w, &s->old_w, &s->old_h))) s->old_w = s->old_h = 0;
++    if (R_FAILED(framebufferCreate(&s->fb, w, LNX_SCREEN_W, LNX_SCREEN_H, PIXEL_FORMAT_RGBA_8888, 2))) {
++        s->failed = 1;
++        return 0;
++    }
++    framebufferMakeLinear(&s->fb);
++    appletSetAutoSleepDisabled(true);
++    return s->open = 1;
++}
++
++/* Waits until no button is held (at most 5 s): the menu that comes next would take a held one as a new press. */
++static inline void lnx_switch_close(lnx_switch_state *s) {
++    int up = 0;
++    if (!s->open) return;
++    for (int i = 0; i < 500 && up < 15; i++) {
++        padUpdate(&s->pad);
++        up = padGetButtons(&s->pad) & (HidNpadButton_A | HidNpadButton_B | HidNpadButton_X | HidNpadButton_Plus) ? 0 : up + 1;
++        svcSleepThread(10000000ll);
++    }
++    appletSetAutoSleepDisabled(false);
++    framebufferClose(&s->fb);
++    if (s->old_w && s->old_h) nwindowSetDimensions(nwindowGetDefault(), s->old_w, s->old_h);
++    s->open = 0;
++}
 +
 +static inline unsigned lnx_switch_keys(void *u) {
 +    lnx_switch_state *s = (lnx_switch_state *)u;
@@ -26876,8 +26939,9 @@ index 00000000..04a18876
 +static inline int lnx_switch_show(void *u) {
 +    lnx_switch_state *s = (lnx_switch_state *)u;
 +    u32 stride;
-+    if (!appletMainLoop()) return 0;
++    if (!appletMainLoop() || !lnx_switch_open(s)) return 0;
 +    u8 *out = (u8 *)framebufferBegin(&s->fb, &stride);
++    if (!out) return 0;
 +    for (int y = 0; y < LNX_SCREEN_H; y++) memcpy(out + (size_t)y * stride, s->canvas + y * LNX_SCREEN_W, LNX_SCREEN_W * 4);
 +    framebufferEnd(&s->fb); /* waits for the screen */
 +    return 1;
@@ -26923,24 +26987,22 @@ index 00000000..04a18876
 +        free(s.canvas);
 +        return r;
 +    }
-+    if (R_SUCCEEDED(plGetSharedFontByType(&font, PlSharedFontType_Standard)) && lnx_ui_font(font.address) == 0 &&
-+        R_SUCCEEDED(framebufferCreate(&s.fb, nwindowGetDefault(), LNX_SCREEN_W, LNX_SCREEN_H, PIXEL_FORMAT_RGBA_8888, 2))) {
-+        framebufferMakeLinear(&s.fb);
++    if (R_SUCCEEDED(plGetSharedFontByType(&font, PlSharedFontType_Standard)) && lnx_ui_font(font.address) == 0) {
 +        padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-+        padInitializeDefault(&s.pad);
++        padInitializeAny(&s.pad);
++        padUpdate(&s.pad); /* what is held now is not a new press */
 +        lnx_ui_target(s.canvas, LNX_SCREEN_W);
-+        net = lnx_switch_online() && R_SUCCEEDED(socketInitializeDefault());
++        net = cfg->repo && lnx_switch_online() && R_SUCCEEDED(socketInitializeDefault());
 +        cfg->self_nro = self;
 +        cfg->spanish = lnx_switch_spanish();
 +        cfg->online = net;
 +        cfg->keys = lnx_switch_keys;
 +        cfg->show = lnx_switch_show;
 +        cfg->user = &s;
-+        appletSetAutoSleepDisabled(true);
 +        r = lnx_start(cfg);
-+        appletSetAutoSleepDisabled(false);
 +        if (net) socketExit();
-+        framebufferClose(&s.fb);
++        lnx_switch_close(&s);
++        if (s.failed) r = LNX_START_PLAY;
 +    }
 +    plExit();
 +    free(s.canvas);
@@ -35742,25 +35804,22 @@ index 00000000..136da01e
 +}
 diff --git a/dm/host/plat/update_horizon.c b/dm/host/plat/update_horizon.c
 new file mode 100644
-index 00000000..0ae5c2d1
+index 00000000..7bbf1a8c
 --- /dev/null
 +++ b/dm/host/plat/update_horizon.c
-@@ -0,0 +1,190 @@
-+// Before the game starts on Switch 2: is the game's folder there, and is there a new version? With the updater the author's ports share (horizon/kit).
-+// With the game in place this program opens no screen of its own here (vi and nvdrv before Vulkan are not safe on this console: peanuts-docs/SWITCH2.md, "Programas de prueba con consoleInit"):
-+// the question about a new version uses the system's own software keyboard, which shows a text and answers OK or cancel. A missing game gets a picture with a QR code, drawn
-+// with libnx's framebuffer (show_picture), and the program goes back to the homebrew menu after it. With the game in place and no new version nothing is shown.
-+// A new version replaces only this .nro: the game's folder (game/pack, game/aoc), the save and env.txt stay as they are.
+@@ -0,0 +1,69 @@
++// Before the game starts on Switch 2: is the game's folder there, and is there a new version? Both go through the kit that the author's ports share (horizon/kit,
++// lnx_start_switch): the same screens as in Funkin and NSMBWnx, drawn with libnx's framebuffer. quiet: the screen opens only when there is something to say; it is closed,
++// with the window as it was, before the host opens Vulkan. With the game in place and no new version nothing is shown and the window is not touched.
++// A new version replaces only this .nro: the game's folder (game/pack, game/aoc), the save and env.txt stay as they are. The previous file stays as .old until the new one ran.
 +#ifdef __SWITCH2__
 +#include <stdlib.h>
 +#include <string.h>
 +#include <sys/stat.h>
-+#include <time.h>
 +#include <switch.h>
-+#define LNX_USE_CURL
 +#define LNX_UI_IMPLEMENTATION
-+#include "horizon/kit/lnx_updater.h"
-+#include "horizon/kit/lnx_switch.h"   // lnx_switch_online, lnx_switch_spanish
++#define LNX_START_IMPLEMENTATION
++#include "horizon/kit/lnx_switch.h"
 +
 +void hz_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   // (dm.h and switch.h name the same ELF types)
 +#define LOG(...) hz_logf(__VA_ARGS__)
@@ -35775,26 +35834,10 @@ index 00000000..0ae5c2d1
 +#define HZ_UPDATE_API NULL
 +#endif
 +#define HELP_URL "https://github.com/leleletus/letssing-port/blob/master/docs/GAME_FILES.md"
-+#define UA "LetsSing-NX/" HZ_APP_VERSION
-+#define T(en, es) (spanish ? (es) : (en))
-+
-+static int spanish;
-+
-+// The system's keyboard as a question: header (64 characters), text (128). 1: OK, 0: cancelled or it could not open
-+static int ask(const char *header, const char *text) {
-+    SwkbdConfig k; char out[16] = "";
-+    Result rc = swkbdCreate(&k, 0);
-+    if (R_FAILED(rc)) { LOG("update: the system's keyboard did not open (%#x)", rc); return 0; }
-+    swkbdConfigMakePresetDefault(&k);
-+    swkbdConfigSetHeaderText(&k, header); swkbdConfigSetSubText(&k, text); swkbdConfigSetInitialText(&k, "OK"); swkbdConfigSetStringLenMax(&k, 8);
-+    rc = swkbdShow(&k, out, sizeof out);
-+    swkbdClose(&k);
-+    LOG("update: \"%s\": %s (%#x)", header, R_SUCCEEDED(rc) ? "OK" : "cancelled", rc);
-+    return R_SUCCEEDED(rc);
-+}
 +
 +// The first file of the game that is not on the SD, or NULL. env.txt says where the game is (DM_ROMFS=<file>:<path inside>), host_args.txt where the pack is
-+static const char *missing(const char *suffix) {
++static const char *g_suffix;   // of env<suffix>.txt
++static const char *missing(void) {
 +    static char p[600]; char line[1024], pack[512] = ""; struct stat st; FILE *f;
 +    snprintf(p, sizeof p, HZ_UPDATE_DIR "/host_args.txt");
 +    if (!(f = fopen(p, "r"))) return p;
@@ -35802,7 +35845,7 @@ index 00000000..0ae5c2d1
 +    fclose(f);
 +    snprintf(p, sizeof p, "%s/main.patched.bin", pack);
 +    if (!pack[0] || stat(p, &st)) return p;
-+    snprintf(p, sizeof p, HZ_UPDATE_DIR "/env%s.txt", suffix);
++    snprintf(p, sizeof p, HZ_UPDATE_DIR "/env%s.txt", g_suffix);
 +    if (!(f = fopen(p, "r"))) return p;
 +    char rom[512] = "";
 +    while (fgets(line, sizeof line, f)) if (!strncmp(line, "DM_ROMFS=", 9)) sscanf(line + 9, "%511[^:\r\n]", rom);
@@ -35811,129 +35854,27 @@ index 00000000..0ae5c2d1
 +    return rom[0] && stat(p, &st) ? p : NULL;
 +}
 +
-+// "Cancel" keeps the same version quiet until the next day
-+static int asked_today(const char *version, int write) {
-+    char now[96], had[96] = ""; time_t t = time(NULL); struct tm *d = localtime(&t); FILE *f;
-+    snprintf(now, sizeof now, "%s %04d-%02d-%02d", version, d ? d->tm_year + 1900 : 0, d ? d->tm_mon + 1 : 0, d ? d->tm_mday : 0);
-+    if (write) { if ((f = fopen(HZ_UPDATE_DIR "/update.cfg", "w"))) { fputs(now, f); fclose(f); } return 1; }
-+    if ((f = fopen(HZ_UPDATE_DIR "/update.cfg", "r"))) { if (!fgets(had, sizeof had, f)) had[0] = 0; fclose(f); }
-+    return !strcmp(now, had);
-+}
-+
-+// 1: this .nro was replaced. In `offer`, the version offered
-+static int update(const char *self) {
-+    static lnx_update_offer offer; static lnx_dl_progress dl; long status = 0; char neu[560], head[64], text[128], size[32]; int done = 0;
-+    if (R_FAILED(socketInitializeDefault())) { LOG("update: no sockets, not looked for"); return 0; }
-+    curl_global_init(CURL_GLOBAL_DEFAULT);
-+    lnx_updater_cfg g = {.repo = "leleletus/letssing-port", .current_version = HZ_APP_VERSION, .asset_switch1 = "", .asset_switch2 = "LetsSing-Peanuts.nro",
-+                         .user_agent = UA, .api_base = HZ_UPDATE_API, .timeout_s = 4};
-+    memset(&offer, 0, sizeof offer); memset(&dl, 0, sizeof dl);
-+    int rc = lnx_check_latest_release(&g, &offer, &status);
-+    if (rc) LOG("update: version " HZ_APP_VERSION "; GitHub did not answer (%ld)", status);
-+    else if (!offer.available || lnx_compare_versions(offer.version, HZ_APP_VERSION) <= 0) LOG("update: version " HZ_APP_VERSION "; the latest one is %s", offer.version);
-+    else if (asked_today(offer.version, 0)) LOG("update: %s was already declined today", offer.version);
-+    else {
-+        lnx_format_bytes((double)offer.size, size, sizeof size);
-+        snprintf(head, sizeof head, T("New version: %s (you have %s)", "Versión nueva: %s (tienes la %s)"), offer.version, HZ_APP_VERSION);
-+        snprintf(text, sizeof text, T("OK: download %s and update; the screen stays black meanwhile. Cancel: play.", "OK: bajar %s y actualizar; la pantalla queda en negro mientras. Cancelar: jugar."), size);
-+        if (!ask(head, text)) asked_today(offer.version, 1);
-+        else {
-+            snprintf(neu, sizeof neu, "%s.new", self);
-+            lnx_download_offer(&offer, neu, UA, &dl);   // checks the size and the SHA-256
-+            done = dl.state == LNX_STATE_DONE && lnx_atomic_swap(self, neu) == 0;
-+            if (!done) remove(neu);
-+            LOG("update: %s %s %s", offer.version, done ? "installed" : "not installed:", done ? "" : dl.error);
-+            // Opened again by hand, not with envSetNextLoad: hbloader starts it in this same process, and Funkin's port saw its new version die at the start that way (Switch 1)
-+            if (done) ask(T("Updated", "Actualizado"), T("The new version is installed. Open the app again.", "La versión nueva está instalada. Abre la app otra vez."));
-+            else ask(T("Not updated", "No se actualizó"), T("Nothing was changed. The game starts with the version you have.", "No se cambió nada. El juego se abre con la versión que tienes."));
-+        }
-+    }
-+    curl_global_cleanup();
-+    socketExit();
-+    return done;
-+}
-+
-+// The picture for a missing game: what to do and the QR code. px: 1280x720. 0: no memory or no font
-+static void missing_picture(const char *miss) {
-+    lnx_theme t = lnx_theme_letssing(); char s[900];
-+    lnx_ui_frame(&t, T("Your game is missing", "Falta tu juego"), "Let's Sing " HZ_APP_VERSION);
-+    lnx_ui_round(60, 124, 740, 470, 14, t.card_bg);
-+    lnx_ui_mark(84, 148, 56, LNX_MARK_WARN, &t);
-+    snprintf(s, sizeof s, T("This app comes without the game: you prepare it once on a PC, from your own copy.\n\n1. Scan the code and download our builder on the PC.\n"
-+                            "2. Give it your copy of Let's Sing 2026 and choose Switch 2: it extracts and makes everything.\n3. Copy the \"switch\" folder it makes to the SD card and open this app again.\n\nMissing: %s",
-+                            "Esta app viene sin el juego: se prepara una vez en un PC, con tu propia copia.\n\n1. Escanea el código y descarga nuestro constructor en el PC.\n"
-+                            "2. Dale tu copia de Let's Sing 2026 y elige Switch 2: él extrae y genera todo.\n3. Copia a la SD la carpeta \"switch\" que crea y abre esta app otra vez.\n\nFalta: %s"), miss);
-+    lnx_ui_text(164, 154, 606, 23, t.text_body, s, 13, 1);
-+    lnx_ui_round(824, 124, 396, 470, 14, t.card_bg);
-+    lnx_ui_qr(872, 148, 300, HELP_URL);
-+    lnx_ui_text(844, 476, 356, 19, t.text_body, T("Scan it with your phone: the builder and the steps.", "Escanéalo con el celular: el constructor y los pasos."), 3, 1);
-+    lnx_ui_buttons(&t, T("[+] Exit", "[+] Salir"));
-+}
-+static PadState g_pad;
-+// Until + and B are up (at most 5 s): the homebrew menu takes a button still held when it starts as a new press, and its + closes the whole program
-+static void buttons_release(void) {
-+    int up = 0;
-+    for (int i = 0; i < 500 && up < 15; i++) {
-+        padUpdate(&g_pad); up = padGetButtons(&g_pad) & (HidNpadButton_Plus | HidNpadButton_B) ? 0 : up + 1;
-+        svcSleepThread(10000000ll);
-+    }
-+    LOG("picture: the buttons are up: %s", up >= 15 ? "yes" : "no, after 5 s");
-+}
-+// The same steps, in the same order, as the setup app of NSMBWnx, which returns to the loader without an error on this console (2026-12-31): libnx's framebuffer, no Vulkan.
-+// Nothing of Vulkan runs before or after it in this program: without the game main returns next
-+static int show_picture(const uint32_t *px) {
-+    Framebuffer fb; int frames = 0;
-+    Result rc = framebufferCreate(&fb, nwindowGetDefault(), LNX_SCREEN_W, LNX_SCREEN_H, PIXEL_FORMAT_RGBA_8888, 2);
-+    if (R_FAILED(rc)) { LOG("picture: no framebuffer (%#x)", rc); return 0; }
-+    framebufferMakeLinear(&fb);
-+    while (appletMainLoop()) {
-+        padUpdate(&g_pad);
-+        if (padGetButtonsDown(&g_pad) & (HidNpadButton_Plus | HidNpadButton_B)) break;
-+        u32 stride; u8 *out = framebufferBegin(&fb, &stride);
-+        if (!out) break;
-+        for (int y = 0; y < LNX_SCREEN_H; y++) memcpy(out + (size_t)y * stride, px + (size_t)y * LNX_SCREEN_W, LNX_SCREEN_W * 4);
-+        framebufferEnd(&fb);
-+        if (!frames++) LOG("picture: on the screen (framebuffer)");
-+    }
-+    buttons_release();
-+    framebufferClose(&fb);
-+    LOG("picture: %d frames; closed", frames);
-+    return frames > 0;
-+}
-+static void say_missing(const char *miss) {
-+    PlFontData font; int shown = 0;
-+    uint32_t *px = malloc((size_t)LNX_SCREEN_W * LNX_SCREEN_H * 4);
-+    if (px && R_SUCCEEDED(plInitialize(PlServiceType_User))) {
-+        if (R_SUCCEEDED(plGetSharedFontByType(&font, PlSharedFontType_Standard)) && !lnx_ui_font(font.address)) {
-+            lnx_ui_target(px, LNX_SCREEN_W); missing_picture(miss);
-+            padConfigureInput(1, HidNpadStyleSet_NpadStandard); padInitializeAny(&g_pad); padUpdate(&g_pad);
-+            shown = show_picture(px);
-+        }
-+        plExit();
-+    }
-+    free(px);
-+    if (!shown) ask(T("Your game is missing", "Falta tu juego"), T("Make its folder on a PC from your own copy. Steps: github.com/leleletus/letssing-port", "Prepara su carpeta en un PC con tu copia. Pasos: github.com/leleletus/letssing-port"));
-+}
-+
 +static char g_nro[540];   // this .nro, "" when the loader gave no path
 +// This version has run: the previous one, kept beside it by an update, goes
 +void hz_update_worked(void) { char old[560]; if (g_nro[0]) { snprintf(old, sizeof old, "%s.old", g_nro); if (!remove(old)) LOG("update: the previous version's file is deleted"); } }
 +int hz_update_check(int argc, char **argv, const char *suffix) {   // 1: start the game; 0: leave (updated, or the game is not on the SD)
-+    const char *e = getenv("HZ_UPDATE"), *a = argc > 0 && argv && argv[0] ? argv[0] : ""; char self[540], neu[560];
-+    snprintf(self, sizeof self, "%s%s", a[0] == '/' ? "sdmc:" : "", a);
-+    int nro = strlen(self) > 4 && !strcmp(self + strlen(self) - 4, ".nro");
-+    if (nro) { snprintf(g_nro, sizeof g_nro, "%s", self); snprintf(neu, sizeof neu, "%s.new", self); remove(neu); }   // a download that was cut
-+    const char *miss = missing(suffix);
-+    if (e && *e == '0') LOG("update: off (HZ_UPDATE=0)");
-+    else if (!nro) LOG("update: the loader gave no path of this .nro, not looked for");
-+    else if (!lnx_switch_online()) LOG("update: version %s; no connection, not looked for", HZ_APP_VERSION);
-+    else { spanish = lnx_switch_spanish(); if (update(self)) return 0; }
-+    if (!miss) return 1;
-+    LOG("[RED] the game is not on the SD: %s", miss);
-+    spanish = lnx_switch_spanish();
-+    say_missing(miss);
-+    hz_update_worked();
-+    return 0;
++    const char *e = getenv("HZ_UPDATE"), *a = argc > 0 && argv && argv[0] ? argv[0] : "";
++    int nro = strlen(a) > 4 && !strcmp(a + strlen(a) - 4, ".nro"), off = e && *e == '0';
++    if (nro) snprintf(g_nro, sizeof g_nro, "%s%s", a[0] == '/' ? "sdmc:" : "", a);
++    if (off) LOG("update: off (HZ_UPDATE=0)"); else if (!nro) LOG("update: the loader gave no path of this .nro, not looked for");
++    g_suffix = suffix;
++    lnx_start_cfg c = {.name = "Let's Sing", .version = HZ_APP_VERSION, .theme = lnx_theme_letssing(), .repo = off || !nro ? NULL : "leleletus/letssing-port",
++        .asset_switch2 = "LetsSing-Peanuts.nro", .skip_file = HZ_UPDATE_DIR "/update.cfg", .missing = missing, .quiet = 1, .keep_old = 1, .help_url = HELP_URL,
++        .help_en = "This app comes without the game: you prepare it once on a PC, from your own copy.\n\n1. Scan the code and download our builder on the PC.\n"
++                   "2. Give it your copy of Let's Sing 2026 and choose Switch 2: it extracts and makes everything.\n3. Copy the \"switch\" folder it makes to the SD card and open this app again.",
++        .help_es = "Esta app viene sin el juego: se prepara una vez en un PC, con tu propia copia.\n\n1. Escanea el código y descarga nuestro constructor en el PC.\n"
++                   "2. Dale tu copia de Let's Sing 2026 y elige Switch 2: él extrae y genera todo.\n3. Copia a la SD la carpeta \"switch\" que crea y abre esta app otra vez.",
++        .api_base = HZ_UPDATE_API, .log = hz_logf};
++    int play = lnx_start_switch(&c, a) == LNX_START_PLAY;
++    LOG("start screen: %s%s", play ? "the game starts" : "leaves", c.online || off ? "" : " (no connection, no new version looked for)");
++    const char *miss = play ? missing() : NULL;   // (the screen could not open)
++    if (miss) { LOG("[RED] the game is not on the SD: %s", miss); return 0; }
++    return play;
 +}
 +#endif
 diff --git a/dm/host/tests/Makefile b/dm/host/tests/Makefile
@@ -36587,7 +36528,7 @@ index 00000000..a3568efe
 +peanuts.nacp
 diff --git a/switch2/Makefile b/switch2/Makefile
 new file mode 100644
-index 00000000..154d57a5
+index 00000000..76cd01c3
 --- /dev/null
 +++ b/switch2/Makefile
 @@ -0,0 +1,187 @@
@@ -36608,7 +36549,7 @@ index 00000000..154d57a5
 +APP_TITLE  := Let's Sing (peanuts)
 +APP_AUTHOR := leleletus
 +# The version of the releases of letssing-port (tag v<version>): update_horizon.c compares it with the latest one
-+APP_VERSION := 11.1.1
++APP_VERSION := 11.1.2
 +ROOT       := $(abspath $(CURDIR)/..)
 +BUILD      := $(CURDIR)/build
 +OBJ        := $(BUILD)/obj
