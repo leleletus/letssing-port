@@ -20,6 +20,9 @@ cd letssing-port
 ./constructor.sh
 ```
 
+O descarga [`LetsSing-Builder.sh`](https://github.com/leleletus/letssing-port/releases/latest/download/LetsSing-Builder.sh) y ejecuta `bash LetsSing-Builder.sh`: hace
+lo mismo y actualiza el constructor cada vez. Paso a paso: [`docs/GAME_FILES.md`](docs/GAME_FILES.md#español).
+
 **Descargas:** en las [versiones publicadas](https://github.com/leleletus/letssing-port/releases) están los programas ya compilados (app de
 Switch 2, app de Android, AppImage de Linux, zip de Windows y la app CantaMic para el celular). Ninguno lleva el juego dentro: las apps
 de Switch 2 y de Android necesitan además la carpeta del juego que el constructor hace con tu volcado, y las de PC leen tu volcado directamente.
@@ -36,7 +39,7 @@ Detalle, casos y fallos corregidos: [`docs/09_SALAS_PRUEBAS.md`](docs/09_SALAS_P
 
 | Plataforma | Cómo se instala | Estado |
 |---|---|---|
-| Switch 2 (app) | `peanuts.nro` + carpeta del juego en la SD; kaiHEN, solo firmware 23.0.1 | **Funciona**: unos 60 FPS, canciones con vídeo, canciones propias, CantaMic, salas. Se abre desde juegos de Switch 2 y de Switch 1 ([detalles](#switch-2)) |
+| Switch 2 (app) | `LetsSing-Peanuts.nro` + carpeta del juego en la SD; kaiHEN, solo firmware 23.0.1 | **Funciona**: unos 60 FPS, canciones con vídeo, canciones propias, CantaMic, salas. Se abre desde juegos de Switch 2 y de Switch 1 ([detalles](#switch-2)) |
 | Switch 1 | mod en la SD (Atmosphère) | **Funciona** con el mod v11: salas por internet, pausa común, modo sin conexión |
 | Android | APK + paquete del juego con el mod | **Funciona** (probado con el mod v10): 60 FPS, salas por internet con la Switch, Feat. Canciones propias en `/sdcard/LetsSingSongs/dlc3`. Gama baja (6 GB): `docs/06_ANDROID_GAMA_BAJA.md`, sin probar en un equipo así |
 | PC Linux | AppImage | **Funciona** (probado con el mod v10); salas con Switch y Android (tres consolas a la vez) |
@@ -53,12 +56,14 @@ Sin conexión no cambia nada: la app se abre como siempre.
 
 | App | Qué pasa cuando aceptas | Tus datos |
 |---|---|---|
-| Switch 2 (`peanuts.nro`) | cambia el NRO de la SD; si una versión también cambia el mod, sus notas lo dicen y hay que rehacer `game/pack` | `game` y `user` no se tocan |
+| Switch 2 (`LetsSing-Peanuts.nro`) | cambia el NRO de la SD; si una versión también cambia el mod, sus notas lo dicen y hay que rehacer `game/pack` | `game` y `user` no se tocan |
 | Android (juego) y CantaMic | Android te pide confirmar la instalación (la primera vez, también el permiso de instalar desde esa app) | se conservan |
 | Linux (AppImage) | cambia el archivo AppImage y abre el nuevo | se conservan en `~/.local/share/lichii` |
 | Windows (`LetsSing.bat`) | copia los archivos nuevos sobre la carpeta | `user` se conserva; dentro solo cambia el mod |
 
-- **Si vienes de la v11.0.0 o anterior,** baja la v11.1.0 a mano una vez; después ya es automático.
+- **Si vienes de la v11.0.0 o anterior,** baja la última versión a mano una vez; después ya es automático.
+- **Switch 2 con la v11.1.0:** actualízala a mano con la consola sin internet. Esa versión, conectada, abría una pantalla propia antes del juego que nunca se probó en una consola.
+  Borra también el `peanuts.nro` viejo: el menú homebrew solo muestra una app por carpeta y ese nombre va primero.
 - La búsqueda solo pregunta a GitHub por la última versión de este repositorio. No envía datos tuyos ni de tus juegos.
 - Para apagarla: `HZ_UPDATE=0` en `env.txt` (Switch 2), `LETSSING_UPDATE=0` (Linux) o borrar `update.txt` (Windows).
 - Si compilas las apps tú, no buscan versiones, salvo que pongas `LS_APP_UPDATE_REPO` en `config.env`.
@@ -76,7 +81,7 @@ Sin conexión no cambia nada: la app se abre como siempre.
 El juego corre como una app homebrew, sin emulador: su propio código, reescrito en tu PC por peanuts-native, sobre Vulkan
 ([OunceVK](https://github.com/ouncebrew)). Necesita [kaiHEN](https://github.com/ouncebrew/kaiHEN), que solo existe para el **firmware 23.0.1**.
 
-1. En el constructor, elige **Switch 2 (NRO homebrew)**. Hace `2_Switch2_NRO/switch/peanuts/` con tu volcado: la app (`peanuts.nro`), los
+1. En el constructor, elige **Switch 2 (NRO homebrew)**. Hace `2_Switch2_NRO/switch/peanuts/` con tu volcado: la app (`LetsSing-Peanuts.nro`), los
    ajustes (`env.txt`), tu juego con sus DLC (`game/aoc/3.nup`) y su código y shaders traducidos (`game/pack`). Unos 4 GB.
 2. Copia la carpeta `switch` a la raíz de la SD.
 3. En el menú HOME, mantén **R** y pulsa **A** sobre cualquier juego de 64 bits, sin soltar R hasta ver el menú homebrew. Abre
@@ -92,7 +97,7 @@ El juego corre como una app homebrew, sin emulador: su propio código, reescrito
   | Minecraft | Switch 1 | unos 6,8 GB, 16 MB reservados | Sin probar con esta versión |
 
   **Mario Kart 8 Deluxe necesita su actualización instalada:** es la que lo convierte en un juego de 64 bits. Hasta la versión 3.0.3 es de 32 bits y no sirve.
-- **Para actualizar,** cambia solo `peanuts.nro` por el de la [versión nueva](https://github.com/leleletus/letssing-port/releases): el
+- **Para actualizar,** cambia solo `LetsSing-Peanuts.nro` por el de la [versión nueva](https://github.com/leleletus/letssing-port/releases): el
   juego, tu partida y tus ajustes se quedan. Si una versión trae otra versión del mod, sus notas lo dicen, y entonces hay que rehacer y
   copiar también `game/pack`.
 - **Canciones propias:** el contenido de la carpeta `romfs` del conversor va en `switch/peanuts/game/aoc3_overlay`.

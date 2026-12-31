@@ -495,7 +495,7 @@ class Constructor:
         d = self.carpeta('2_Switch2_NRO') / 'switch' / 'peanuts'
         for sub in ('game/aoc', 'game/aoc3_overlay', 'game/fonts', 'save', 'temp', 'root', 'sdmc'):
             (d / sub).mkdir(parents=True, exist_ok=True)
-        shutil.copy2(pn / 'switch2' / 'peanuts.nro', d / 'peanuts.nro')
+        shutil.copy2(pn / 'switch2' / 'peanuts.nro', d / 'LetsSing-Peanuts.nro')
         for f in ('env.txt', 'host_args.txt'):
             shutil.copy2(ROOT / 'profiles' / 'switch2-nro' / f, d / f)
         shutil.copy2(pn / 'dm' / 'third_party' / 'fonts' / 'NotoSans-Regular-subset.ttf', d / 'game' / 'fonts' / 'standard.ttf')

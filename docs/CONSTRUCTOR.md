@@ -69,7 +69,7 @@ pasos pesados (recomendado con 16 GB o menos) y los hilos de compilación. **Con
 ```
 1_Switch/            LetsSing2026_mod_v11_Switch.zip
 2_Switch2_kaiHEN/    ..._Switch2_kaiHEN.zip y ..._ganchos_fijos_Atmosphere.zip
-2_Switch2_NRO/       switch/peanuts/ (peanuts.nro, env.txt, host_args.txt, game/ con tu juego preparado)
+2_Switch2_NRO/       switch/peanuts/ (LetsSing-Peanuts.nro, env.txt, host_args.txt, game/ con tu juego preparado)
 3_PC_Linux/          LetsSing-PC-x86_64.AppImage
 4_PC_Windows/        LetsSing-PC-Windows.zip
 5_Android/           LetsSing-Android-peanuts.apk, env-normal.txt, env-gama-baja.txt, sdmc/
@@ -101,7 +101,7 @@ Acciones sobre tus equipos, solo cuando pulsas el botón:
 
 ## Actualizar la Switch 2 (NRO)
 
-La app y el juego preparado van separados. Para pasar a una versión nueva basta con cambiar `switch/peanuts/peanuts.nro` por el de la
+La app y el juego preparado van separados. Para pasar a una versión nueva basta con cambiar `switch/peanuts/LetsSing-Peanuts.nro` por el de la
 [versión publicada](https://github.com/leleletus/letssing-port/releases); no hace falta volver a construir ni copiar los varios GB del
 juego. Solo si las notas dicen que cambia el mod hay que construir otra vez y copiar `game/pack`.
 

@@ -29,7 +29,7 @@ COMO = {
 - **+ y − durante 1,5 s**: muestra u oculta el panel de rendimiento (fps, núcleos, memoria).
 - **Micrófonos**: la consola solo da **uno físico a la vez** (el integrado, la toma de auriculares o el último USB que
   conectes). Los demás jugadores, con CantaMic o en una sala.
-- Para actualizar basta con cambiar `peanuts.nro`; si la versión nueva trae otro mod, cambia también `game/pack`.""",
+- Para actualizar basta con cambiar `LetsSing-Peanuts.nro`; si la versión nueva trae otro mod, cambia también `game/pack`.""",
     'pc_linux': """Dale permiso de ejecución a `LetsSing-PC-x86_64.AppImage` y ábrelo. La primera vez, en su menú:
 **Herramientas > Instalar claves** (tu `prod.keys`) e **Instalar firmware** (el de tu consola); después
 **Archivo > Agregar carpeta de juegos** con tu Let's Sing 2026 (juego, actualización y DLC). El mod se instala solo.

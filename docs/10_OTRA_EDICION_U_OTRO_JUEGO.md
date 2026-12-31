@@ -73,7 +73,7 @@ Fases y estado en `third_party/peanuts-switch2/peanuts-docs/SWITCH2.md`; lo apre
 - Copia a la consola: `~/switch-builds/switch2/copiar_peanuts_f2.py` (MTP o SD montada).
 - Abrir el hbmenu desde un juego de **Switch 2**: da ~9 GB al NRO (uno de Switch 1 como Mario Kart 8 Deluxe da ~6,2 GB).
   El NRO reparte la memoria solo.
-- Un solo NRO (`peanuts.nro`) con sonido (audren), red local (`DM_NET=lan`, solo direcciones de casa) y micrófonos: los móviles por
+- Un solo NRO (`LetsSing-Peanuts.nro`) con sonido (audren), red local (`DM_NET=lan`, solo direcciones de casa) y micrófonos: los móviles por
   wifi y los que lista el servicio de audio de la consola (`audin:u`: micrófono propio y USB de clase audio; un adaptador SingStar
   estéreo da dos jugadores). En el dock la consola solo lista la toma de auriculares. `env.txt` necesita `HZ_SD_KICK_MS=5`.
 - Si un vídeo de canción sale verde o sin texturas, mirar las líneas `texture ID ... not registered`: los IDs de textura no deben
